@@ -4050,6 +4050,7 @@ name = "lamzu-app"
 version = "0.2.0"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "lamzu-core",
  "lamzu-ipc",
@@ -4109,6 +4110,7 @@ dependencies = [
 name = "lamzud"
 version = "0.2.0"
 dependencies = [
+ "embed-resource",
  "interprocess",
  "lamzu-core",
  "lamzu-ipc",
