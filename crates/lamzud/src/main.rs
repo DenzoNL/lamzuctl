@@ -276,18 +276,24 @@ fn run_tray(agent: &Agent) {
         Menu(MenuEvent),
         Changed,
     }
+    // Without a D-Bus session bus (a bare TTY, a CI runner) there is no
+    // tray, but the agent is still useful to the CLI and the app: keep
+    // serving and quit on a signal instead.
     let mut tray = match tray::Tray::new(&current_view(agent)) {
-        Ok(t) => t,
-        Err(e) => fail(format!("cannot create tray icon: {e}")),
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("no tray icon, running without one: {e}");
+            None
+        }
     };
     let (tx, rx) = mpsc::channel();
     let menu_tx = std::sync::Mutex::new(tx.clone());
-    MenuEvent::set_event_handler(Some(move |e| {
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e| {
         let _ = menu_tx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .send(Msg::Menu(e));
-    }));
+    })));
     let changed_tx = std::sync::Mutex::new(tx);
     agent.hub().watch(move || {
         let _ = changed_tx
@@ -297,10 +303,13 @@ fn run_tray(agent: &Agent) {
     });
     // NOTE: on macOS this loop is not sufficient — see the crate docs.
     while let Ok(msg) = rx.recv() {
+        let Some(tray) = tray.as_mut() else {
+            continue;
+        };
         match msg {
             Msg::Changed => tray.show(&current_view(agent)),
             Msg::Menu(event) => {
-                if !on_menu(agent, &mut tray, &event) {
+                if !on_menu(agent, tray, &event) {
                     break;
                 }
             }

@@ -1,0 +1,118 @@
+# Lint and test on every push to master and every pull request.
+#
+# Windows is the platform that ships (SPEC §14, §15 M6). Linux isn't
+# released, but the owner builds it himself, so CI proves the whole
+# workspace compiles, lints clean and passes its tests there too. Tests use
+# the simulated mouse and never touch hardware.
+#
+# Third-party actions are pinned by full commit SHA; the comment names the
+# release the SHA belongs to.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      # The Stream Deck plugin's integration tests start `lamzud --mock`;
+      # hand them this build instead of a nested `cargo build`.
+      - name: Build lamzud for the plugin tests
+        run: cargo build -p lamzud --bin lamzud --locked
+
+      - name: Test
+        env:
+          LAMZUD_TEST_BIN: ${{ github.workspace }}\target\debug\lamzud.exe
+        run: cargo test --workspace --all-features --locked
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only what something in the dependency tree links against (the rest
+      # of the Linux stack is pure Rust or dlopen()ed at run time: Wayland,
+      # EGL, Vulkan, D-Bus via zbus):
+      # - libudev-dev           hidapi (hidraw backend, built from C source)
+      # - libfontconfig-dev     gpui's font-kit (pulls in libfreetype-dev,
+      #                         so freetype-sys links it instead of building
+      #                         its bundled copy)
+      # - libxkbcommon-dev,     gpui's keyboard handling (xkbcommon crate,
+      #   libxkbcommon-x11-dev  with its x11 feature)
+      # - libxcb1-dev           gpui's X11 backend (x11rb links libxcb)
+      # - dbus                  dbus-run-session, so the plugin tests' spawned
+      #                         lamzud has a session bus for its KSNI tray
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libudev-dev \
+            libfontconfig-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            dbus
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Build lamzud for the plugin tests
+        run: cargo build -p lamzud --bin lamzud --locked
+
+      - name: Test
+        env:
+          LAMZUD_TEST_BIN: ${{ github.workspace }}/target/debug/lamzud
+        run: dbus-run-session -- cargo test --workspace --all-features --locked

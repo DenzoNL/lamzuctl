@@ -23,9 +23,12 @@
 //! menu mode and raises a flag that the agent polls with [`take_theme_change`]
 //! to swap the tray glyph (`SystemUsesLightTheme`).
 //!
-//! On non-Windows targets every function is a no-op.
+//! Off Windows only [`system_uses_light_theme`] exists (always false); the
+//! other functions are only called from the Win32 message loop.
 
-pub use imp::{follow_system_theme, system_uses_light_theme, take_theme_change};
+pub use imp::system_uses_light_theme;
+#[cfg(windows)]
+pub use imp::{follow_system_theme, take_theme_change};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -259,15 +262,6 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    /// No-op: only Win32 menus need opting in to dark mode.
-    pub fn follow_system_theme() {}
-
-    /// Not tracked off Windows. Only the Windows loop polls it.
-    #[allow(dead_code)]
-    pub fn take_theme_change() -> bool {
-        false
-    }
-
     /// Off Windows the glyph is either a template image (macOS) or white (KSNI).
     pub fn system_uses_light_theme() -> bool {
         false

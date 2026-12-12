@@ -393,7 +393,7 @@ These apply to both directions:
 | OS | Package | Autostart | Notes |
 |---|---|---|---|
 | Windows 10/11 | MSI via `cargo-packager`, then winget | HKCU Run key | Needs DX11 |
-| Linux | .deb, AppImage, later Flatpak | `systemd --user` unit or XDG autostart | Ship `70-lamzu.rules` (hidraw `TAG+="uaccess"`). Flatpak needs the rule on the host. |
+| Linux | Build from source for now (`packaging/linux/README.md`); later .deb, AppImage, Flatpak | Compositor autostart (e.g. Hyprland `exec-once`); later `systemd --user` unit or XDG autostart | `packaging/linux/70-lamzu.rules` (hidraw `TAG+="uaccess"`). Flatpak needs the rule on the host. CI builds, lints and tests the workspace on Ubuntu; never run on hardware. |
 | macOS | dmg, notarized | LaunchAgent / SMAppService | hidapi opened non-exclusive |
 
 - **[decided] Version pinning:** gpui and gpui-kit are pinned to exact versions and upgraded on purpose. gpui-kit is wrapped in our own thin component layer (`lamzu-app/src/ui/`) so that an upgrade only touches one place.
@@ -407,6 +407,7 @@ These apply to both directions:
 - ~~**Icons:** bundled Lucide icons are stroke 2; ship our own 1.5-stroke SVGs.~~ **Fixed (M5):** `lamzu-app/assets/icons/` holds our 1.5-stroke Lucide SVGs (ISC licence alongside); they also replace gpui-kit's icons by path, and any other kit icon is restroked to 1.5 when loaded.
 - **Debounce control:** gpui-kit has no stepper; debounce uses a NumberInput with an "ms" suffix.
 - ~~**Spike vs mockup:** DPI rows show numbers instead of radio dots, swatches are more saturated than the mockup, and 500 Hz is missing from the polling options.~~ **Fixed (M5):** radio dots, muted swatches from the mockup's LED tokens, polling options straight from the capability table (500–8000 Hz on the 8K dongle).
+- **Linux (2026-12-12):** the first Linux type-check found two compile errors in `lamzud`'s non-Windows tray loop, now fixed; CI (`.github/workflows/ci.yml`) keeps the workspace compiling there. Off Windows, `lamzud` runs without a tray when it can't create one (no D-Bus session bus).
 - **Rust version:** `lamzud` declares rust-version 1.92 (required by `tray-icon`) while the workspace says 1.89; align them.
 - **Dependencies:** gpui-kit adds ~750 crates to Cargo.lock.
 
@@ -449,7 +450,8 @@ These apply to both directions:
      - A portable `.zip` alongside the installer.
    - **Signing.** Unsigned for the first beta; the README explains the SmartScreen warning. SignPath (OSS) or Microsoft Trusted Signing can come later.
    - **GitHub release.**
-     - A GitHub Actions workflow on `v*` tags builds the Windows installer and zip, the Linux .deb, AppImage and tarball (with `70-lamzu.rules`), and the Stream Deck plugin.
+     - A GitHub Actions workflow on `v*` tags builds the Windows installer and zip and the Stream Deck plugin. **Done 2026-12-12:** `.github/workflows/release.yml` checks the tag against the workspace version, runs `scripts/package.ps1` and creates a **draft** release for the owner to publish. No Linux artifacts for now (owner decision): Linux users build from source with `packaging/linux/`.
+     - CI on every push and pull request: `.github/workflows/ci.yml` (Windows: fmt, clippy, tests; Linux: clippy, tests).
      - SHA256 checksums and `actions/attest-build-provenance`.
      - Release notes come from `CHANGELOG.md`.
      - winget later.

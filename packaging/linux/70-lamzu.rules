@@ -1,0 +1,22 @@
+# lamzuctl: let the logged-in user open Lamzu mice and receivers.
+#
+# Grants the active local session access to the hidraw nodes of every device
+# on Lamzu's USB vendor IDs (the 64-byte feature-report protocol lamzuctl
+# speaks), via systemd-logind's "uaccess" tag. No group membership or root
+# needed. The number must stay below 73 so the tag is set before
+# 73-seat-late.rules applies it.
+#
+#   0x373E  Maya X series and their receivers
+#   0x37B0  Aurora series (TACHI, INCA, Maya, PARO, THORN, ...)
+#
+# lamzuctl never opens bootloader-mode devices, even though this rule covers
+# them.
+#
+# Install:
+#   sudo install -Dm644 70-lamzu.rules /etc/udev/rules.d/70-lamzu.rules
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
+#
+# UNTESTED on Linux.
+
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="373e", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37b0", TAG+="uaccess"
