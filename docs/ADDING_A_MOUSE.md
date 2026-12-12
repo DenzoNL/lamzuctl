@@ -392,20 +392,20 @@ left click (PROTOCOL.md §13).
 
 ### 5.6 Bootloader PIDs
 
-lamzu-core skips any PID matching 0xB0xx (`is_bootloader_pid` in `device.rs`), which covers
-the Maya X (373E:B01C mouse, B01E 8K dongle, B01D 1K dongle). **Many 0x37B0 models list
-bootloader PIDs that don't match that pattern** in `env-models.json`:
+lamzu-core never lists or opens a bootloader-mode device (`is_bootloader` in `device.rs`). It
+skips any PID matching 0xB0xx, which covers the Maya X (373E:B01C mouse, B01E 8K dongle, B01D
+1K dongle), plus an explicit list of 0x37B0 bootloader PIDs from `env-models.json` that don't
+match that pattern:
 
 - TACHI 0006, INCA 000A, Maya 0012, PARO 0008, THORN 0018, THORN V2 (54H20) 0041 and
   ORCUS 0043.
 - Receivers 0002, 0004, 002F, 0033 and 0037.
-- On the LM20 models the listed bootloader PID is the same as the normal PID (for example,
-  Maya X LM20 0044, LM20 receiver 0048).
 
-lamzuctl would currently list such a device as "Unknown". If you see a PID from this list,
-or the device re-enumerates under a different PID after a command, **stop and send nothing**.
-Recover with the official updater. When you add a model, add its non-0xB0xx bootloader PIDs
-to the issue so they can be excluded in code.
+**The LM20 models can't be filtered this way:** their listed bootloader PID is the same as the
+normal PID (for example, Maya X LM20 0044, LM20 receiver 0048). If a device re-enumerates after
+a command, or behaves differently from its normal mode, **stop and send nothing**, and recover
+with the official updater. When you add a model, add any bootloader PID that doesn't match
+0xB0xx to `BOOTLOADER_37B0` (or a new list for its VID) in the same change.
 
 ### 5.7 If the mouse stops answering
 

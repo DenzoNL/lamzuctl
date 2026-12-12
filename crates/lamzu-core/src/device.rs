@@ -68,10 +68,22 @@ pub const COMMAND_USAGE: (u16, u16) = (0xFFFF, 0x0000);
 /// input report ID 4 carries push events (see [`crate::DeviceEvent`]).
 pub const EVENT_USAGE: (u16, u16) = (0xFFA0, 0x0001);
 
-/// Bootloader-mode devices (e.g. 373E:B01C mouse, 373E:B01E dongle) must
-/// never be opened by this library.
-fn is_bootloader_pid(pid: u16) -> bool {
-    pid & 0xFF00 == 0xB000
+/// Bootloader-mode PIDs on VID 0x37B0 that don't follow the 0xB0xx pattern,
+/// from the official web app's model table (`DeviceBLPID`,
+/// `Receiver*BLPID`). Mice: TACHI, INCA, Maya, PARO, THORN, THORN V2 (54H20),
+/// ORCUS. Receivers: 8K, 1K and the 54H20 8K receivers.
+///
+/// Not listed: the LM20 models, whose bootloader PID equals their normal PID
+/// (0x0044, 0x0048, ...), so no PID check can tell them apart.
+const BOOTLOADER_37B0: &[u16] = &[
+    0x0006, 0x0008, 0x000A, 0x0012, 0x0018, 0x0041, 0x0043, // mice
+    0x0002, 0x0004, 0x002F, 0x0033, 0x0037, // receivers
+];
+
+/// Bootloader-mode devices (e.g. 373E:B01C mouse, 373E:B01E dongle,
+/// 37B0:0006 TACHI) must never be opened by this library.
+fn is_bootloader(vid: u16, pid: u16) -> bool {
+    pid & 0xFF00 == 0xB000 || (vid == 0x37B0 && BOOTLOADER_37B0.contains(&pid))
 }
 
 impl DeviceInfo {
@@ -97,7 +109,9 @@ pub fn list_interfaces() -> Result<Vec<DeviceInfo>> {
 
     for device in api.device_list() {
         // Filter for Lamzu devices (check all known vendor IDs)
-        if is_lamzu_vendor(device.vendor_id()) && !is_bootloader_pid(device.product_id()) {
+        if is_lamzu_vendor(device.vendor_id())
+            && !is_bootloader(device.vendor_id(), device.product_id())
+        {
             let path = device.path().to_string_lossy().to_string();
             devices.push(DeviceInfo {
                 vendor_id: device.vendor_id(),
@@ -324,9 +338,14 @@ mod tests {
 
     #[test]
     fn bootloader_pids() {
-        assert!(is_bootloader_pid(0xB01C));
-        assert!(is_bootloader_pid(0xB01E));
-        assert!(!is_bootloader_pid(0x001E));
+        assert!(is_bootloader(0x373E, 0xB01C));
+        assert!(is_bootloader(0x373E, 0xB01E));
+        assert!(!is_bootloader(0x373E, 0x001E));
+        assert!(is_bootloader(0x37B0, 0x0006));
+        assert!(is_bootloader(0x37B0, 0x0002));
+        assert!(is_bootloader(0x37B0, 0x0037));
+        assert!(!is_bootloader(0x37B0, 0x0005));
+        assert!(!is_bootloader(0x37B0, 0x001F));
     }
 
     fn dev(pid: u16, name: &str) -> DeviceInfo {
