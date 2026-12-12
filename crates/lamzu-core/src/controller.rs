@@ -1,31 +1,35 @@
 //! Device controller for communicating with Lamzu mice
 
-use hidapi::HidApi;
-use std::ffi::CString;
+use std::time::Duration;
 
-use crate::device::{list_devices, new_hid_api};
+use crate::device::list_devices;
 use crate::error::{Error, Result};
 use crate::lock::DeviceLock;
 use crate::protocol::*;
+use crate::transport::{HidTransport, Transport};
 use crate::types::*;
 
-/// Main device controller
-pub struct DeviceController {
-    api: HidApi,
-    device: Option<hidapi::HidDevice>,
+/// Main device controller.
+///
+/// Generic over the [`Transport`] so the protocol layer can run against
+/// fixtures in tests; normally it drives a [`HidTransport`].
+pub struct DeviceController<T: Transport = HidTransport> {
+    transport: Option<T>,
     /// Advisory cross-process lock serializing HID transactions on this
     /// device (see the `lock` module).
     lock: Option<DeviceLock>,
+    /// Whether to wait between send and receive and between retries.
+    /// Disabled only for fixture tests.
+    delays: bool,
 }
 
-impl DeviceController {
-    /// Create a new device controller
+impl DeviceController<HidTransport> {
+    /// Create a controller that is not yet connected to a device.
     pub fn new() -> Result<Self> {
-        let api = new_hid_api()?;
         Ok(Self {
-            api,
-            device: None,
+            transport: None,
             lock: None,
+            delays: true,
         })
     }
 
@@ -35,25 +39,47 @@ impl DeviceController {
     /// This ensures we connect to the control interface (MI_02).
     pub fn connect(&mut self) -> Result<()> {
         let devices = list_devices()?;
-
-        if devices.is_empty() {
-            return Err(Error::NotFound);
-        }
-
-        // Connect to the first available device
-        self.connect_path(&devices[0].path)
+        let first = devices.first().ok_or(Error::NotFound)?;
+        self.connect_path(&first.path)
     }
 
     /// Connect to a specific device by path
     pub fn connect_path(&mut self, path: &str) -> Result<()> {
-        let c_path = CString::new(path)
-            .map_err(|_| Error::InvalidArgument("device path contains a NUL byte".into()))?;
-
-        let device = self.api.open_path(&c_path)?;
-
-        self.device = Some(device);
+        self.transport = Some(HidTransport::open(path)?);
         self.lock = Some(DeviceLock::for_device(path));
         Ok(())
+    }
+}
+
+impl<T: Transport> DeviceController<T> {
+    /// Create a controller over an already-open transport.
+    ///
+    /// No cross-process lock is taken; the owner of the transport is
+    /// responsible for serializing access.
+    pub fn with_transport(transport: T) -> Self {
+        Self {
+            transport: Some(transport),
+            lock: None,
+            delays: true,
+        }
+    }
+
+    /// The underlying transport, if connected.
+    pub fn transport(&self) -> Option<&T> {
+        self.transport.as_ref()
+    }
+
+    /// Skip all waits (fixture tests only).
+    #[cfg(test)]
+    pub(crate) fn without_delays(mut self) -> Self {
+        self.delays = false;
+        self
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        if self.delays {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
     }
 
     /// Send a command and return the validated response.
@@ -71,7 +97,7 @@ impl DeviceController {
         const MAX_ATTEMPTS: u32 = 5;
 
         for attempt in 0..MAX_ATTEMPTS {
-            let bytes = self.send_and_receive_once(command, 10 + attempt * 15)?;
+            let bytes = self.send_and_receive_once(command, 10 + u64::from(attempt) * 15)?;
             if let Some(response) = Response::parse(command, bytes) {
                 return Ok(response);
             }
@@ -84,8 +110,8 @@ impl DeviceController {
     }
 
     /// One send/receive round trip.
-    fn send_and_receive_once(&self, command: &[u8; 64], delay_ms: u32) -> Result<Vec<u8>> {
-        let device = self.device.as_ref().ok_or(Error::Disconnected)?;
+    fn send_and_receive_once(&self, command: &[u8; 64], delay_ms: u64) -> Result<Vec<u8>> {
+        let device = self.transport.as_ref().ok_or(Error::Disconnected)?;
 
         // Serialize the whole round trip against other lamzuctl processes:
         // a read landing between another process's send and receive would
@@ -104,7 +130,7 @@ impl DeviceController {
         device.send_feature_report(&send_buf)?;
 
         // Give device time to process
-        std::thread::sleep(std::time::Duration::from_millis(delay_ms as u64));
+        self.sleep_ms(delay_ms);
 
         // Get the response via Get Feature Report
         let mut recv_buf = [0u8; 65];
@@ -145,7 +171,7 @@ impl DeviceController {
                 return Ok(profile);
             }
             if attempt < ATTEMPTS {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                self.sleep_ms(100);
             }
         }
         Err(Error::MouseAsleep)
@@ -268,7 +294,7 @@ impl DeviceController {
             if info.is_configured() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            self.sleep_ms(30);
             info = self.read_profile_info(profile_id)?;
         }
 
@@ -530,7 +556,7 @@ impl DeviceController {
         // A profile switch takes a moment to apply. Returning immediately lets
         // the next command (often a separate process, e.g. a Stream Deck key)
         // read stale data back.
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        self.sleep_ms(150);
 
         Ok(())
     }
@@ -576,3 +602,6 @@ impl DeviceController {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
