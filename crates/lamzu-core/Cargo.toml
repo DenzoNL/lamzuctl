@@ -8,15 +8,27 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = []
+default = ["hid"]
+# Device access over hidapi (controller, discovery, transport). Off for pure
+# IPC clients, which only need the data types.
+hid = ["dep:hidapi"]
 serde = ["dep:serde"]
 # A simulated mouse (`lamzu_core::fake`) for tests and app development.
-fake-device = []
+fake-device = ["hid"]
 
 [dependencies]
-hidapi.workspace = true
+hidapi = { workspace = true, optional = true }
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+# The examples talk to real hardware.
+[[example]]
+name = "dump"
+required-features = ["hid"]
+
+[[example]]
+name = "listen"
+required-features = ["hid"]

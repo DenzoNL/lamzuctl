@@ -15,7 +15,7 @@ default = ["fake-device"]
 fake-device = ["lamzu-core/fake-device"]
 
 [dependencies]
-lamzu-core = { workspace = true, features = ["serde"] }
+lamzu-core = { workspace = true, features = ["hid", "serde"] }
 lamzu-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -12,7 +12,7 @@ name = "lamzuctl"
 path = "src/main.rs"
 
 [dependencies]
-lamzu-core.workspace = true
+lamzu-core = { workspace = true, features = ["hid"] }
 lamzu-ipc.workspace = true
 clap.workspace = true
 anyhow.workspace = true

@@ -80,8 +80,19 @@ pub enum Error {
 
     /// Error from the underlying HID library.
     #[error("HID error: {0}")]
-    Hid(#[from] hidapi::HidError),
+    Hid(#[from] HidError),
 }
 
 /// Result type used throughout lamzu-core.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// The HID library's error type (`hidapi::HidError` with the `hid`
+/// feature; without it nothing produces [`Error::Hid`]).
+#[cfg(feature = "hid")]
+pub use hidapi::HidError;
+
+/// Stand-in for `hidapi::HidError` when built without the `hid` feature.
+#[cfg(not(feature = "hid"))]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct HidError(String);

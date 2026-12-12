@@ -27,6 +27,26 @@ Design principles, in priority order:
 | Stream Deck plugin as a thin client | | |
 | CLI, works with or without the agent | | |
 
+
+### 2.1 Backlog from the OpenLogi review (2026-12-12)
+
+OpenLogi (https://github.com/AprilNEA/OpenLogi) is a Rust/GPUI configurator for Logitech devices with the same agent + GUI + CLI split as ours. The owner chose to defer all of its extras until after the first release. They're ranked here:
+
+1. **Switching profile per application.**
+   - The agent watches the focused app and sets the active profile (cat 0x00, op 0x05).
+   - A manual change from the tray, Stream Deck or the mouse pauses auto-switching until focus moves.
+   - Focus changes are debounced, because the wear cost of profile writes is unknown.
+   - Rules are saved on the PC only.
+   - Windows and macOS first, then X11. Wayland is labelled as limited.
+2. **CLI `--json` output and stable exit codes,** plus a read-only `lamzuctl diag` / "Copy diagnostics" that feeds the "Report this model" link.
+3. **Low-battery notice,** once per discharge cycle, and an **opt-in update check** with no background polling.
+4. **Optional on-screen DPI/profile indicator,** drawn by the agent from push events and off by default.
+
+Deliberately not doing:
+- **Software button remapping through a virtual keyboard or input hook.** It needs invasive OS permissions and fights onboard profiles.
+- **Battery history graphs.** Battery events only arrive on reconnect, so the curve would be mostly invented.
+- **A host config file as the source of truth for device settings.** The mouse is the truth.
+
 ## 3. Hardware and capabilities
 
 - **Test hardware:** Maya / Maya X and a 4K/8K dongle. Other models are "should work, unverified" until someone reports otherwise.
@@ -57,6 +77,11 @@ crates/lamzu-app         gpui + gpui-kit GUI; IPC client only
 crates/lamzu-streamdeck  Stream Deck plugin; IPC client only
 crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-core
 ```
+
+`lamzu-core`'s device access (controller, discovery, transport, lock, fake
+mouse) sits behind its default `hid` feature. The workspace dependency turns
+default features off; `lamzud` and `lamzuctl` opt in, so `lamzu-ipc`, the GUI
+and the Stream Deck plugin don't link hidapi.
 
 ### 4.2 The agent (`lamzud`) [decided]
 
@@ -286,6 +311,16 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 - **Agent not running:** key title "lamzuctl" with the alert overlay. Pressing it tries to start the agent from its installed location; if the agent isn't installed, it opens the download page.
 - **Version mismatch:** the key shows "Update lamzuctl".
 
+### 10.1 As implemented in M3 (2026-12-12)
+
+- **Actions:** `…lamzuctl.profile` (`press`: cycle over `selectedValues`, empty = all, or set `profile`), `…lamzuctl.dpi` (`press`: cycle, set `stage`, up, down; up/down stop at the ends) and `…lamzuctl.status` (battery bar + current DPI; a press sends `refresh`). The 1.x mode-based `…lamzuctl.action` stays, hidden from the action list, so existing keys keep working.
+- **Connection:** a dedicated thread owns the blocking `lamzu-ipc` client: `hello`, `subscribe` (`state` + `devices`, with the current visibility), `devices.list`, `state.get`, then it forwards notifications. When the agent is missing or goes away it retries after 1 s, doubling to 30 s; launching the agent resets the backoff. `set`/`visibility`/`refresh` run on tokio's blocking pool. No polling anywhere.
+- **Visibility:** `true` while at least one key is on screen (`willAppear`/`willDisappear`).
+- **Asleep:** the key shows the last known value dimmed with "asleep"; a press shows the Stream Deck alert and sends nothing. `not_applied`, `blocked` and other errors: alert, and the plugin log gets the code and `reason` / `reverted_value`.
+- **Agent not running:** title "lamzuctl" over a warning image. A press starts lamzud from `LAMZUD_PATH`, the install folder set in the Property Inspector (a global setting), `%LOCALAPPDATA%\Programs\lamzuctl\lamzud.exe`, then `PATH`; otherwise it opens <https://github.com/DenzoNL/lamzuctl/releases>. A press on "Update lamzuctl" opens the same page.
+- **Multiple devices:** the plugin follows the agent's current device; the 1.x per-key device selector is gone.
+- **Size and idle cost** (Windows, 3 keys visible, 60 s): CPU 47 ms → 0 ms (below the 15.6 ms timer resolution), private memory 1.4 → 1.3 MB. The binary is 1.37 MB → 0.82 MB, but only because of the new `plugin` build profile (`opt-level = "z"`, fat LTO, `panic = "abort"`). With the same profile the IPC client is bigger than the old direct-HID code (0.82 MB vs 0.59 MB), mostly serde and std threading/channel code for full `DeviceState` snapshots.
+
 ## 11. Experiments before building [open]
 
 | # | Question | How | Owner |
@@ -369,7 +404,7 @@ These apply to both directions:
 2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5). **Done 2026-12-12**; hardware findings in PROTOCOL.md.
    - The E3 and E4 spikes landed as `crates/lamzud` and `crates/lamzu-app` (fake data).
 3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback. **Done 2026-12-12** (see §5.1).
-4. **M3 — Stream Deck:** rewrite the plugin as a thin client.
+4. **M3 — Stream Deck:** rewrite the plugin as a thin client. **Done 2026-12-12** (see §10.1); not yet tried on Stream Deck hardware.
 5. **M4 — Design:**
    - pick a direction
    - tokens
@@ -381,4 +416,29 @@ These apply to both directions:
    - all §8 states
    - undo
    - keyboard
-7. **M6 — Ship:** packaging, udev rule, autostart, README, and a beta on Windows and Linux.
+7. **M6 — Ship** (runs after M7, so the first release has screenshots and the guide). Decisions from 2026-12-12:
+   - **Bundle.** One Windows installer containing `lamzud`, the app and the `lamzuctl` CLI, which always share a version. The Stream Deck plugin is a separate `.streamDeckPlugin` download on the release, not offered in the installer.
+   - **Naming.**
+     - Product: "lamzuctl", possibly renamed **OpenLamzu** (owner is considering it).
+     - Windows file names are case-insensitive, so the app executable can't be `Lamzuctl.exe` next to `lamzuctl.exe`. With OpenLamzu: `OpenLamzu.exe` (app), `lamzud.exe` (agent), `lamzuctl.exe` (CLI).
+     - Settle the name before the first release, and add a "not affiliated with Lamzu" disclaimer.
+   - **Windows installer.**
+     - Per-user, no admin: `%LOCALAPPDATA%\Programs\<product>\`. This is the path the Stream Deck plugin looks for.
+     - Built with `cargo-packager` (NSIS). The same config later produces the .deb, AppImage and .dmg.
+     - Install steps: Start Menu shortcut, HKCU Run autostart for `lamzud`, start `lamzud` after install, optional "Add CLI to PATH".
+     - Upgrade and uninstall stop the agent through a new `agent.shutdown` IPC method. Uninstall removes the Run key and logs; user data is kept unless the user opts in.
+     - A portable `.zip` alongside the installer.
+   - **Signing.** Unsigned for the first beta; the README explains the SmartScreen warning. SignPath (OSS) or Microsoft Trusted Signing can come later.
+   - **GitHub release.**
+     - A GitHub Actions workflow on `v*` tags builds the Windows installer and zip, the Linux .deb, AppImage and tarball (with `70-lamzu.rules`), and the Stream Deck plugin.
+     - SHA256 checksums and `actions/attest-build-provenance`.
+     - Release notes come from `CHANGELOG.md`.
+     - winget later.
+8. **M7 — Review and docs** (owner request, 2026-12-12):
+   - **Footprint audit** of lamzud, the app and the Stream Deck plugin. Measure CPU, memory, threads, wakeups and binary size in three situations: idle, window open, and mouse asleep. Then profile and trim.
+   - **README overhaul:** real screenshots of the app, tray and Stream Deck keys; install instructions, including the Linux udev rule; usage.
+   - **"Adding a Lamzu mouse" guide**, for humans and AI agents. It covers:
+     - capturing VID/PID and capabilities
+     - the read-only probe
+     - where the capability table lives
+     - hardware-test rules: snapshot the profile first, write only to a spare profile, restore and diff afterwards

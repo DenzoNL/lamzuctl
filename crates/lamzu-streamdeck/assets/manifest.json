@@ -2,8 +2,8 @@
     "UUID": "io.github.denzonl.lamzuctl",
     "Name": "Lamzu Mouse Control",
     "Author": "DenzoNL",
-    "Description": "Unofficial Stream Deck plugin for Lamzu gaming mice. Control profiles, DPI, and monitor battery.",
-    "Version": "1.1.0",
+    "Description": "Unofficial Stream Deck plugin for Lamzu gaming mice: switch profiles and DPI, and show battery. Requires the lamzuctl agent (lamzud).",
+    "Version": "2.0.0",
     "Icon": "icons/plugin",
     "CodePath": "bin/lamzu-streamdeck.exe",
     "OS": [
@@ -18,11 +18,67 @@
     "SDKVersion": 2,
     "Actions": [
         {
-            "UUID": "io.github.denzonl.lamzuctl.action",
-            "Name": "Mouse Control",
+            "UUID": "io.github.denzonl.lamzuctl.profile",
+            "Name": "Profile",
             "Icon": "icons/action",
-            "Tooltip": "Control Lamzu mouse: switch profiles, change DPI, or show battery",
+            "Tooltip": "Switch to a profile, or cycle through profiles",
             "PropertyInspectorPath": "property-inspector/index.html",
+            "States": [
+                {
+                    "Image": "icons/state-default",
+                    "TitleAlignment": "middle",
+                    "FontSize": "12"
+                },
+                {
+                    "Image": "icons/state-active",
+                    "TitleAlignment": "middle",
+                    "FontSize": "12"
+                }
+            ],
+            "SupportedInMultiActions": true
+        },
+        {
+            "UUID": "io.github.denzonl.lamzuctl.dpi",
+            "Name": "DPI",
+            "Icon": "icons/action",
+            "Tooltip": "Switch to a DPI stage, cycle stages, or step up/down",
+            "PropertyInspectorPath": "property-inspector/index.html",
+            "States": [
+                {
+                    "Image": "icons/state-default",
+                    "TitleAlignment": "middle",
+                    "FontSize": "12"
+                },
+                {
+                    "Image": "icons/state-active",
+                    "TitleAlignment": "middle",
+                    "FontSize": "12"
+                }
+            ],
+            "SupportedInMultiActions": true
+        },
+        {
+            "UUID": "io.github.denzonl.lamzuctl.status",
+            "Name": "Status",
+            "Icon": "icons/action",
+            "Tooltip": "Battery level and current DPI",
+            "PropertyInspectorPath": "property-inspector/index.html",
+            "States": [
+                {
+                    "Image": "icons/state-default",
+                    "TitleAlignment": "middle",
+                    "FontSize": "12"
+                }
+            ],
+            "SupportedInMultiActions": false
+        },
+        {
+            "UUID": "io.github.denzonl.lamzuctl.action",
+            "Name": "Mouse Control (legacy)",
+            "Icon": "icons/action",
+            "Tooltip": "Keys created with plugin 1.x; use Profile, DPI or Status instead",
+            "PropertyInspectorPath": "property-inspector/index.html",
+            "VisibleInActionsList": false,
             "States": [
                 {
                     "Image": "icons/state-default",

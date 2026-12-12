@@ -1,8 +1,12 @@
 # Build script for Lamzu Stream Deck Plugin
 # Usage: .\build-plugin.ps1 [-Debug]
 #
-# Builds in release mode by default. Debug builds panic on integer overflow and
-# are much larger, so only use -Debug when you are actively debugging the plugin.
+# Builds with the size-optimised `plugin` profile (see Cargo.toml) by default.
+# Debug builds panic on integer overflow and are much larger, so only use -Debug
+# when you are actively debugging the plugin.
+#
+# The plugin is a thin client of the lamzuctl agent: it needs lamzud installed
+# and does not bundle it.
 
 param(
     [switch]$Debug
@@ -23,8 +27,8 @@ $buildArgs = @("build", "-p", "lamzu-streamdeck")
 if ($Debug) {
     $targetDir = "target/debug"
 } else {
-    $buildArgs += "--release"
-    $targetDir = "target/release"
+    $buildArgs += @("--profile", "plugin")
+    $targetDir = "target/plugin"
 }
 
 Write-Host "Running: cargo $($buildArgs -join ' ')" -ForegroundColor Yellow
@@ -71,6 +75,7 @@ Write-Host "  1. Close Stream Deck application"
 Write-Host "  2. Copy '$pluginDir' to:"
 Write-Host "     %APPDATA%\Elgato\StreamDeck\Plugins\"
 Write-Host "  3. Start Stream Deck application"
+Write-Host "  The plugin requires the lamzuctl agent (lamzud) to be installed."
 Write-Host ""
 
 # Optionally create .streamDeckPlugin package

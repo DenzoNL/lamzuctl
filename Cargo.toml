@@ -10,7 +10,7 @@ license = "MIT"
 repository = "https://github.com/DenzoNL/lamzuctl"
 
 [workspace.dependencies]
-lamzu-core = { path = "crates/lamzu-core" }
+lamzu-core = { path = "crates/lamzu-core", default-features = false }
 lamzu-ipc = { path = "crates/lamzu-ipc" }
 
 # Core
@@ -42,3 +42,13 @@ todo = "warn"
 [profile.release]
 lto = "thin"
 strip = true
+
+# The Stream Deck plugin (build-plugin.ps1): size over speed, it only
+# shuffles a few small JSON messages. `panic = "abort"`: Stream Deck restarts
+# a crashed plugin, and the panic hook logs first.
+[profile.plugin]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

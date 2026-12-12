@@ -7,6 +7,8 @@
     <style>
         .status-connected { color: #4CAF50; }
         .status-disconnected { color: #f44336; }
+        .status-asleep { color: #FFC107; }
+        .hint { font-size: 0.9em; color: #888; }
         .hidden { display: none !important; }
         .checkbox-group {
             display: flex;
@@ -31,9 +33,10 @@
 </head>
 <body>
     <div class="sdpi-wrapper">
-        <div class="sdpi-heading">Lamzu Mouse Control</div>
+        <div class="sdpi-heading" id="heading">Lamzu Mouse Control</div>
 
-        <div class="sdpi-item">
+        <!-- Legacy "Mouse Control" action (plugin 1.x) -->
+        <div class="sdpi-item hidden" id="mode-container">
             <div class="sdpi-item-label">Mode</div>
             <select class="sdpi-item-value" id="mode">
                 <option value="profile">Profile Cycle</option>
@@ -42,37 +45,42 @@
             </select>
         </div>
 
-        <div class="sdpi-item" id="profiles-container">
+        <!-- Profile action -->
+        <div class="sdpi-item hidden" id="profile-press-container">
+            <div class="sdpi-item-label">On press</div>
+            <select class="sdpi-item-value" id="profilePress">
+                <option value="cycle">Cycle profiles</option>
+                <option value="set">Switch to profile</option>
+            </select>
+        </div>
+
+        <div class="sdpi-item hidden" id="profile-container">
+            <div class="sdpi-item-label">Profile</div>
+            <select class="sdpi-item-value" id="profile"></select>
+        </div>
+
+        <div class="sdpi-item hidden" id="profiles-container">
             <div class="sdpi-item-label">Profiles</div>
-            <div class="sdpi-item-value checkbox-group" id="profileCheckboxes">
-                <div class="checkbox-item">
-                    <input type="checkbox" id="profile1" value="1">
-                    <label for="profile1">P1</label>
-                </div>
-                <div class="checkbox-item">
-                    <input type="checkbox" id="profile2" value="2">
-                    <label for="profile2">P2</label>
-                </div>
-                <div class="checkbox-item">
-                    <input type="checkbox" id="profile3" value="3">
-                    <label for="profile3">P3</label>
-                </div>
-                <div class="checkbox-item">
-                    <input type="checkbox" id="profile4" value="4">
-                    <label for="profile4">P4</label>
-                </div>
-                <div class="checkbox-item">
-                    <input type="checkbox" id="profile5" value="5">
-                    <label for="profile5">P5</label>
-                </div>
+            <div class="sdpi-item-value">
+                <div class="checkbox-group" id="profileCheckboxes"></div>
+                <div class="hint">None checked: cycle through all</div>
             </div>
         </div>
 
-        <div class="sdpi-item hidden" id="dpi-info">
-            <div class="sdpi-item-label">Info</div>
-            <div class="sdpi-item-value" style="font-size: 0.9em; color: #888;">
-                Cycles through all DPI stages configured for the current profile
-            </div>
+        <!-- DPI action -->
+        <div class="sdpi-item hidden" id="dpi-press-container">
+            <div class="sdpi-item-label">On press</div>
+            <select class="sdpi-item-value" id="dpiPress">
+                <option value="cycle">Cycle stages</option>
+                <option value="set">Switch to stage</option>
+                <option value="up">Next stage</option>
+                <option value="down">Previous stage</option>
+            </select>
+        </div>
+
+        <div class="sdpi-item hidden" id="stage-container">
+            <div class="sdpi-item-label">Stage</div>
+            <select class="sdpi-item-value" id="stage"></select>
         </div>
 
         <div class="sdpi-item hidden" id="battery-toggle-container">
@@ -86,22 +94,23 @@
         </div>
 
         <div class="sdpi-item">
-            <div class="sdpi-item-label">Device</div>
-            <select class="sdpi-item-value" id="deviceSelector">
-                <option value="">Auto-detect</option>
-            </select>
+            <div class="sdpi-item-label">Status</div>
+            <div class="sdpi-item-value" id="status">
+                <span class="status-disconnected">Connecting...</span>
+            </div>
         </div>
 
         <div class="sdpi-item">
-            <div class="sdpi-item-label">Status</div>
-            <div class="sdpi-item-value" id="status">
-                <span class="status-disconnected">Not connected</span>
+            <div class="sdpi-item-label">lamzuctl</div>
+            <div class="sdpi-item-value">
+                <input type="text" id="installPath" placeholder="Install folder (optional)">
+                <div class="hint">Where to start lamzud from when it isn't running</div>
             </div>
         </div>
 
         <div class="sdpi-item">
             <div class="sdpi-item-label empty"></div>
-            <button class="sdpi-item-value" id="refreshBtn">Refresh</button>
+            <button class="sdpi-item-value" id="refreshBtn">Reconnect</button>
         </div>
     </div>
 
