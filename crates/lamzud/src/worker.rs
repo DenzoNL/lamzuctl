@@ -88,7 +88,12 @@ struct Dev<C: Transport> {
     next_health: Instant,
     next_visible: Instant,
     next_probe: Instant,
+    /// When the last successful full read finished.
+    last_full_read: Instant,
 }
+
+/// A link-up this soon after a full read does not trigger another one.
+const LINK_UP_DEDUP: Duration = Duration::from_secs(3);
 
 impl<C: Transport> Drop for Dev<C> {
     fn drop(&mut self) {
@@ -213,6 +218,8 @@ impl<B: Backend> Worker<B> {
             next_health: now + self.timings.health,
             next_visible: now + self.timings.visible,
             next_probe: now + self.timings.asleep_probe,
+            // Only consulted once the link is known to be up.
+            last_full_read: now,
         });
         self.hub.publish_devices(vec![opened.info]);
         let _ = self.full_read(Cause::Poll, None);
@@ -256,6 +263,8 @@ impl<B: Backend> Worker<B> {
         match e {
             Error::MouseAsleep => self.mark_asleep(),
             ref e if is_gone(e) => self.lose_device(&e.to_string()),
+            // Rejected before anything was sent: the caller's problem.
+            Error::InvalidArgument(_) | Error::Blocked(_) | Error::Unsupported(_) => {}
             e => log::warn!("device error: {e}"),
         }
         rpc
@@ -283,6 +292,7 @@ impl<B: Backend> Worker<B> {
                 log::debug!("full read in {:?}", started.elapsed());
                 let changed = dev.state.as_ref() != Some(&state) || dev.link != Link::Connected;
                 dev.state = Some(state);
+                dev.last_full_read = Instant::now();
                 dev.link = Link::Connected;
                 let now = Instant::now();
                 dev.next_health = now + self.timings.health;
@@ -425,6 +435,13 @@ impl<B: Backend> Worker<B> {
             }
             EventEffect::Unchanged => {}
             EventEffect::LinkDown => self.mark_asleep(),
+            // The Maya X sends `04 06 01` twice on wake-up: skip the second
+            // re-read if the first just finished.
+            EventEffect::LinkUp
+                if dev.link == Link::Connected && dev.last_full_read.elapsed() < LINK_UP_DEDUP =>
+            {
+                log::debug!("duplicate link-up ignored");
+            }
             EventEffect::LinkUp | EventEffect::Reread => {
                 log::info!("mouse back or profile changed: re-reading");
                 let _ = self.full_read(Cause::Event, None);
