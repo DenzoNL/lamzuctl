@@ -161,28 +161,31 @@ fn start_mock(endpoint: &str) -> std::io::Result<Agent> {
                 sleeper.set_asleep(true);
             })?;
     }
-    let quiet = env_flag("LAMZU_MOCK_QUIET");
-    let driver = mouse.clone();
-    std::thread::Builder::new()
-        .name("lamzud-mock".into())
-        .spawn(move || {
-            let mut tick = 0u64;
-            loop {
-                std::thread::sleep(Duration::from_secs(10));
-                tick += 1;
-                if quiet || driver.is_asleep() {
-                    continue;
+    // Quiet: no event timer thread at all, so `--mock` idles like the real
+    // agent (footprint measurements).
+    if !env_flag("LAMZU_MOCK_QUIET") {
+        let driver = mouse.clone();
+        std::thread::Builder::new()
+            .name("lamzud-mock".into())
+            .spawn(move || {
+                let mut tick = 0u64;
+                loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                    tick += 1;
+                    if driver.is_asleep() {
+                        continue;
+                    }
+                    if tick.is_multiple_of(2) {
+                        let level = driver.battery();
+                        let next = if level <= 5 { 100 } else { level - 1 };
+                        driver.set_battery(next, false);
+                    }
+                    if tick.is_multiple_of(3) {
+                        driver.press_dpi_button();
+                    }
                 }
-                if tick.is_multiple_of(2) {
-                    let level = driver.battery();
-                    let next = if level <= 5 { 100 } else { level - 1 };
-                    driver.set_battery(next, false);
-                }
-                if tick.is_multiple_of(3) {
-                    driver.press_dpi_button();
-                }
-            }
-        })?;
+            })?;
+    }
     log::info!("serving a simulated Maya X (--mock)");
     Agent::start(
         lamzud::FakeBackend::new(mouse),

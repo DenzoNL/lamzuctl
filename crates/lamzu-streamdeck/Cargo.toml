@@ -27,5 +27,9 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 base64.workspace = true
 
+[dev-dependencies]
+# The tests' timeouts; the plugin itself has no timers.
+tokio = { workspace = true, features = ["time"] }
+
 [lints]
 workspace = true

@@ -454,7 +454,7 @@ These apply to both directions:
      - Release notes come from `CHANGELOG.md`.
      - winget later.
 8. **M7 — Review and docs** (owner request, 2026-12-12):
-   - **Footprint audit** of lamzud, the app and the Stream Deck plugin. Measure CPU, memory, threads, wakeups and binary size in three situations: idle, window open, and mouse asleep. Then profile and trim.
+   - **Footprint audit** of lamzud, the app and the Stream Deck plugin. Measure CPU, memory, threads, wakeups and binary size in three situations: idle, window open, and mouse asleep. Then profile and trim. **Done 2026-12-12** (see `docs/FOOTPRINT.md`).
    - **README overhaul:** real screenshots of the app, tray and Stream Deck keys; install instructions, including the Linux udev rule; usage.
    - **"Adding a Lamzu mouse" guide**, for humans and AI agents. It covers:
      - capturing VID/PID and capabilities
