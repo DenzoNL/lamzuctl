@@ -17,7 +17,7 @@ A command-line tool and Stream Deck plugin for controlling Lamzu gaming mice on 
 ## Features
 
 ### Command-Line Tool (`lamzuctl`)
-- View and switch between profiles (1-5)
+- View and switch between profiles (1-3)
 - View and change DPI stages
 - Configure DPI values per stage
 - Monitor battery level and charging status

@@ -86,8 +86,9 @@ pub(crate) const OP_GET_DEBOUNCE: u8 = 0x88; // Category 0x00 (no category)
 pub(crate) const OP_GET_LOD: u8 = 0x88; // Category 0x01 - same opcode as debounce, different category
 pub(crate) const OP_GET_MOTION_SYNC: u8 = 0x89; // Category 0x01
 pub(crate) const OP_GET_RIPPLE_CONTROL: u8 = 0x8A; // Category 0x01
-pub(crate) const OP_GET_HYPER_MODE: u8 = 0x8B; // Category 0x01 (high speed mode)
-pub(crate) const OP_GET_TRACKING_MODE: u8 = 0x93; // Category 0x01 (competition mode)
+pub(crate) const OP_GET_SLEEP_TIME: u8 = 0x87; // Category 0x00, length 3
+pub(crate) const OP_GET_HYPER_MODE: u8 = 0x8B; // Category 0x01: 1 = Competition, 0 = High-Speed
+pub(crate) const OP_GET_TRACKING_MODE: u8 = 0x93; // Category 0x01: 20K FPS on/off
 pub(crate) const OP_GET_ANGLE_TUNE: u8 = 0x94; // Category 0x01
 pub(crate) const OP_GET_DPI_COLORS: u8 = 0x81; // Same opcode, different category (lighting)
 pub(crate) const OP_GET_FIRMWARE_VERSION: u8 = 0x81; // Category 0x00 (no category)
@@ -159,6 +160,8 @@ pub(crate) const DATA_DPI_STAGE_COUNT: usize = 1;
 pub(crate) const DATA_DPI_STAGES: usize = 2;
 /// Get DPI colors: first color (R, G, B per stage).
 pub(crate) const DATA_DPI_COLORS: usize = 1;
+/// Get sleep time: big-endian u16 seconds (after the profile echo).
+pub(crate) const DATA_SLEEP_TIME: usize = 1;
 /// Get firmware: major, minor, patch, build.
 pub(crate) const DATA_FIRMWARE: usize = 0;
 

@@ -124,7 +124,7 @@ pub fn info(device_selector: Option<&str>) -> Result<()> {
     let battery = controller.get_battery()?;
     let active_stage = controller.get_active_dpi_stage(profile)?;
     let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-    let colors = controller.get_dpi_colors(profile)?;
+    let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
     let mouse_fw = controller.get_firmware_version()?;
     let dongle_fw = controller.get_dongle_firmware_version()?;
     let sensor = controller.get_sensor_settings(profile)?;
@@ -288,7 +288,7 @@ pub mod get {
         let profile = controller.get_profile()?;
         let active_stage = controller.get_active_dpi_stage(profile)?;
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-        let colors = controller.get_dpi_colors(profile)?;
+        let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
 
         println!("DPI Configuration (Profile {}):\n", profile);
 

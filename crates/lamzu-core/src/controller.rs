@@ -273,8 +273,10 @@ impl<T: Transport> DeviceController<T> {
         Ok(stages)
     }
 
-    /// Get RGB colors for each DPI stage
-    pub fn get_dpi_colors(&self, profile_id: u8) -> Result<Vec<RgbColor>> {
+    /// Get the RGB color of each of the first `stage_count` DPI stages
+    /// (the stage count from [`Self::get_dpi_stages`]; the reply itself does
+    /// not carry a count).
+    pub fn get_dpi_colors(&self, profile_id: u8, stage_count: usize) -> Result<Vec<RgbColor>> {
         let cmd = build_command(
             DEVICE_ID_MOUSE,
             0x13, // payload length for color query
@@ -290,7 +292,7 @@ impl<T: Transport> DeviceController<T> {
             .as_chunks::<3>()
             .0
             .iter()
-            .take(usize::from(DEFAULT_DPI_STAGE_COUNT))
+            .take(stage_count)
             .map(|c| RgbColor::new(c[0], c[1], c[2]))
             .collect();
 
@@ -378,6 +380,25 @@ impl<T: Transport> DeviceController<T> {
         })
     }
 
+    /// Get the sleep timeout in seconds for the given profile, or `None`
+    /// when the device reports it as disabled / unsupported.
+    pub fn get_sleep_time(&self, profile_id: u8) -> Result<Option<u16>> {
+        // Category 0x00, length 3 (profile + u16).
+        let cmd = build_command(
+            DEVICE_ID_MOUSE,
+            0x03,
+            CATEGORY_GENERAL,
+            OP_GET_SLEEP_TIME,
+            &[profile_id],
+        );
+        let response = self.query(&cmd)?;
+        let raw = u16::from_be_bytes([
+            response.data(DATA_SLEEP_TIME)?,
+            response.data(DATA_SLEEP_TIME + 1)?,
+        ]);
+        Ok(crate::rules::decode_sleep_time(raw))
+    }
+
     /// Get debounce time in milliseconds for the given profile
     pub fn get_debounce_time(&self, profile_id: u8) -> Result<u8> {
         // Based on Lamzu source: [2]=2, [3]=2, [5]=136 (0x88), [6]=profile_id
@@ -395,7 +416,8 @@ impl<T: Transport> DeviceController<T> {
 
     /// Get lift-off distance (LOD) for the given profile
     ///
-    /// Returns the LOD in millimeters. Common values are 1mm or 2mm.
+    /// Returns the LOD in millimeters (0.7, 1 or 2 mm on most models; 1.3,
+    /// 1.5 and 1.7 mm on PAW3955 models).
     pub fn get_lod(&self, profile_id: u8) -> Result<f32> {
         // Based on Lamzu source: [2]=2, [3]=2, [4]=1 (category), [5]=136 (0x88), [6]=profile_id
         let cmd = build_command(
@@ -407,15 +429,7 @@ impl<T: Transport> DeviceController<T> {
         );
         let response = self.query(&cmd)?;
 
-        // Decode LOD value - if bit 7 is set, value is in 0.1mm units
-        let raw = response.data(DATA_PROFILE_VALUE)?;
-        let lod = if raw & 0x80 != 0 {
-            // Value is (raw & 0x7F) * 0.1 mm
-            ((raw & 0x7F) as f32) * 0.1
-        } else {
-            raw as f32
-        };
-        Ok(lod)
+        Ok(crate::rules::decode_lod(response.data(DATA_PROFILE_VALUE)?))
     }
 
     /// Get motion sync setting for the given profile
@@ -452,7 +466,7 @@ impl<T: Transport> DeviceController<T> {
 
     /// Get angle tuning value for the given profile
     ///
-    /// Returns the angle adjustment value (-128 to 127 degrees).
+    /// Returns the angle adjustment in degrees (the app allows -30..=30).
     pub fn get_angle_tune(&self, profile_id: u8) -> Result<i8> {
         let cmd = build_command(
             DEVICE_ID_MOUSE,
@@ -503,9 +517,7 @@ impl<T: Transport> DeviceController<T> {
 
     /// Get performance mode for the given profile
     ///
-    /// Returns High-Speed mode or Competition mode.
-    /// High-Speed: standard performance, lower power, incompatible with 2K/4K/8K polling
-    /// Competition: maximum performance, higher power consumption
+    /// Opcode 0x8B: 1 = Competition, 0 = High-Speed.
     pub fn get_performance_mode(&self, profile_id: u8) -> Result<PerformanceMode> {
         let cmd = build_command(
             DEVICE_ID_MOUSE,

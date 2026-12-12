@@ -40,6 +40,22 @@ fn polling_rate_all_values() {
 }
 
 #[test]
+fn sleep_time_big_endian_seconds() {
+    for (bytes, expected) in [([0x07, 0x08], Some(1800)), ([0xFF, 0xFF], None)] {
+        let mock = MockTransport::new().on(
+            (M, CATEGORY_GENERAL, OP_GET_SLEEP_TIME, 1),
+            response(
+                M,
+                CATEGORY_GENERAL,
+                OP_GET_SLEEP_TIME,
+                &[1, bytes[0], bytes[1]],
+            ),
+        );
+        assert_eq!(controller(mock).get_sleep_time(1).unwrap(), expected);
+    }
+}
+
+#[test]
 fn active_dpi_stage() {
     let mock = MockTransport::new().on(
         (M, CATEGORY_CONFIG, OP_GET_ACTIVE_DPI, 1),
@@ -73,7 +89,8 @@ fn dpi_colors() {
         (M, CATEGORY_LIGHTING, OP_GET_DPI_COLORS, 1),
         response(M, CATEGORY_LIGHTING, OP_GET_DPI_COLORS, &data),
     );
-    let colors = controller(mock).get_dpi_colors(1).unwrap();
+    let colors = controller(mock).get_dpi_colors(1, 6).unwrap();
+    assert_eq!(colors.len(), 6);
     let hex: Vec<_> = colors.iter().map(RgbColor::to_hex).collect();
     assert_eq!(
         hex,
@@ -85,7 +102,7 @@ fn dpi_colors() {
 
 #[test]
 fn lod_encodings() {
-    for (raw, mm) in [(1, 1.0), (2, 2.0), (0x87, 0.7)] {
+    for (raw, mm) in [(1, 1.0), (2, 2.0), (0x87, 0.7), (0x15, 1.5)] {
         let mock = MockTransport::new().on(
             (M, CATEGORY_CONFIG, OP_GET_LOD, 1),
             per_profile(CATEGORY_CONFIG, OP_GET_LOD, 1, raw),

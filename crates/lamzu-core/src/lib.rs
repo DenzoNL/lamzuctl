@@ -9,6 +9,7 @@ mod device_db;
 mod error;
 mod lock;
 mod protocol;
+pub mod rules;
 mod transport;
 mod types;
 
