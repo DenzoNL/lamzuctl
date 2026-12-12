@@ -40,15 +40,20 @@ dbg_macro = "warn"
 todo = "warn"
 
 [profile.release]
-lto = "thin"
-strip = true
-
-# The Stream Deck plugin (build-plugin.ps1): size over speed, it only
-# shuffles a few small JSON messages. `panic = "abort"`: Stream Deck restarts
-# a crashed plugin, and the panic hook logs first.
-[profile.plugin]
-inherits = "release"
+# Size over speed for every binary (docs/FOOTPRINT.md): lamzud, the CLI and
+# the plugin are I/O-bound, and the app's frame cost and first frame were
+# the same at opt-level 3, "s" and "z" (the GPU driver dominates), while the
+# app shrank from 30.8 to 16.8 MB. Fat LTO + one codegen unit: smaller and
+# no slower, at the price of slower release links.
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
+strip = true
+# panic stays "unwind": a panicking lamzud client thread must not take the
+# tray and the device worker down with it.
+
+# The Stream Deck plugin (build-plugin.ps1). `panic = "abort"`: Stream Deck
+# restarts a crashed plugin, and the panic hook logs first.
+[profile.plugin]
+inherits = "release"
 panic = "abort"
