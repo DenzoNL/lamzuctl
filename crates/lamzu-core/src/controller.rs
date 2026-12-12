@@ -94,8 +94,8 @@ impl<T: Transport> DeviceController<T> {
         self.transport.as_ref()
     }
 
-    /// Skip all waits (fixture tests only).
-    #[cfg(test)]
+    /// Skip all waits (fixture tests and the simulated device only).
+    #[cfg(any(test, feature = "fake-device"))]
     pub(crate) fn without_delays(mut self) -> Self {
         self.delays = false;
         self
