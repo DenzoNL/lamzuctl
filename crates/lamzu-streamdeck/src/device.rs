@@ -112,7 +112,9 @@ impl DeviceManager {
         stage: u8,
     ) -> Result<()> {
         let result = self
-            .run(selector, move |c| Ok(c.set_dpi_stage(profile, stage)?))
+            .run(selector, move |c| {
+                Ok(c.set_dpi_stage(profile, stage).map(drop)?)
+            })
             .await;
         self.absorb(result)
     }

@@ -60,6 +60,24 @@ pub enum Error {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// The setting is supported, but another setting currently blocks the
+    /// requested value (e.g. 20K FPS needs Competition mode). Nothing was
+    /// written.
+    #[error("blocked: {0}")]
+    Blocked(&'static str),
+
+    /// A write was acknowledged, but reading the setting back returned a
+    /// different value: the device ignored, clamped or rejected it.
+    #[error("{setting} write not applied: wrote {expected}, device reports {actual}")]
+    WriteNotApplied {
+        /// Which setting was written.
+        setting: &'static str,
+        /// The value that was written.
+        expected: String,
+        /// The value the device reports after the write.
+        actual: String,
+    },
+
     /// Error from the underlying HID library.
     #[error("HID error: {0}")]
     Hid(#[from] hidapi::HidError),

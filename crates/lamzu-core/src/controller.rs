@@ -431,17 +431,25 @@ impl<T: Transport> DeviceController<T> {
     /// Returns the LOD in millimeters (0.7, 1 or 2 mm on most models; 1.3,
     /// 1.5 and 1.7 mm on PAW3955 models).
     pub fn get_lod(&self, profile_id: u8) -> Result<f32> {
-        // Based on Lamzu source: [2]=2, [3]=2, [4]=1 (category), [5]=136 (0x88), [6]=profile_id
-        let cmd = build_command(
-            DEVICE_ID_MOUSE,
-            0x02,
-            CATEGORY_CONFIG,
-            OP_GET_LOD,
-            &[profile_id],
-        );
-        let response = self.send_and_receive(&cmd)?;
+        Ok(crate::rules::decode_lod(self.get_lod_code(profile_id)?))
+    }
 
-        Ok(crate::rules::decode_lod(response.data(DATA_PROFILE_VALUE)?))
+    /// Raw LOD code (see [`crate::rules::lod_code`]).
+    fn get_lod_code(&self, profile_id: u8) -> Result<u8> {
+        self.get_profile_byte(CATEGORY_CONFIG, OP_GET_LOD, profile_id)
+    }
+
+    /// Get whether separate X and Y DPI values are enabled for the given
+    /// profile.
+    pub fn get_xy_split(&self, profile_id: u8) -> Result<bool> {
+        Ok(self.get_profile_byte(CATEGORY_CONFIG, OP_GET_XY_SPLIT, profile_id)? == 1)
+    }
+
+    /// Per-profile single-byte read: `[4] = 2`, `[7]` = profile, value at
+    /// `[8]` of the reply.
+    fn get_profile_byte(&self, category: u8, opcode: u8, profile_id: u8) -> Result<u8> {
+        let cmd = build_command(DEVICE_ID_MOUSE, 0x02, category, opcode, &[profile_id]);
+        self.send_and_receive(&cmd)?.data(DATA_PROFILE_VALUE)
     }
 
     /// Get motion sync setting for the given profile
@@ -597,30 +605,6 @@ impl<T: Transport> DeviceController<T> {
         Ok(())
     }
 
-    /// Set the active DPI stage for the given profile
-    ///
-    /// # Arguments
-    /// * `profile_id` - Profile number (1-based, typically 1-5)
-    /// * `stage` - DPI stage number (1-based, typically 1-6)
-    ///
-    /// # Errors
-    /// Returns an error if the device rejects the command
-    pub fn set_dpi_stage(&self, profile_id: u8, stage: u8) -> Result<()> {
-        crate::rules::check_profile(profile_id)?;
-        crate::rules::check_dpi_stage(stage)?;
-        let cmd = build_command(
-            DEVICE_ID_MOUSE,
-            0x02,
-            CATEGORY_CONFIG,
-            OP_SET_ACTIVE_DPI,
-            &[profile_id, stage],
-        );
-
-        self.send_and_receive(&cmd)?;
-
-        Ok(())
-    }
-
     // ========================================================================
     // Convenience methods
     // ========================================================================
@@ -641,6 +625,7 @@ impl<T: Transport> DeviceController<T> {
     }
 }
 
+mod setters;
 #[cfg(test)]
 mod tests;
 

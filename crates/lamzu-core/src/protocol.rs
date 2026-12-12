@@ -100,9 +100,54 @@ pub(crate) const OP_GET_ANGLE_TUNE: u8 = 0x94; // Category 0x01
 pub(crate) const OP_GET_DPI_COLORS: u8 = 0x81; // Same opcode, different category (lighting)
 pub(crate) const OP_GET_FIRMWARE_VERSION: u8 = 0x81; // Category 0x00 (no category)
 
-// Write opcodes (bit 7 clear = write)
-pub(crate) const OP_SET_PROFILE: u8 = 0x05;
-pub(crate) const OP_SET_ACTIVE_DPI: u8 = 0x02;
+pub(crate) const OP_GET_XY_SPLIT: u8 = 0x8D; // Category 0x01
+
+// Write opcodes (bit 7 clear = write). Each is the matching read opcode
+// with bit 7 cleared, in the same category.
+pub(crate) const OP_SET_PROFILE: u8 = 0x05; // Category 0x00
+pub(crate) const OP_SET_SLEEP_TIME: u8 = 0x07; // Category 0x00, u16 BE seconds
+pub(crate) const OP_SET_DEBOUNCE: u8 = 0x08; // Category 0x00
+pub(crate) const OP_SET_POLLING_RATE: u8 = 0x00; // Category 0x01
+pub(crate) const OP_SET_DPI_STAGES: u8 = 0x01; // Category 0x01
+pub(crate) const OP_SET_ACTIVE_DPI: u8 = 0x02; // Category 0x01
+pub(crate) const OP_SET_ANGLE_SNAP: u8 = 0x04; // Category 0x01
+pub(crate) const OP_SET_LOD: u8 = 0x08; // Category 0x01
+pub(crate) const OP_SET_MOTION_SYNC: u8 = 0x09; // Category 0x01
+pub(crate) const OP_SET_RIPPLE_CONTROL: u8 = 0x0A; // Category 0x01
+pub(crate) const OP_SET_HYPER_MODE: u8 = 0x0B; // Category 0x01
+pub(crate) const OP_SET_XY_SPLIT: u8 = 0x0D; // Category 0x01 (0x0D in category 0x00 = reset profile!)
+pub(crate) const OP_SET_TRACKING_MODE: u8 = 0x13; // Category 0x01: 20K FPS
+pub(crate) const OP_SET_ANGLE_TUNE: u8 = 0x14; // Category 0x01
+pub(crate) const OP_SET_DPI_COLORS: u8 = 0x01; // Category 0x02
+
+/// The only write commands (category, opcode) this library sends to the
+/// mouse. Every other write is refused by [`check_command_allowed`].
+const ALLOWED_WRITES: &[(u8, u8)] = &[
+    (CATEGORY_GENERAL, OP_SET_PROFILE),
+    (CATEGORY_GENERAL, OP_SET_SLEEP_TIME),
+    (CATEGORY_GENERAL, OP_SET_DEBOUNCE),
+    (CATEGORY_CONFIG, OP_SET_POLLING_RATE),
+    (CATEGORY_CONFIG, OP_SET_DPI_STAGES),
+    (CATEGORY_CONFIG, OP_SET_ACTIVE_DPI),
+    (CATEGORY_CONFIG, OP_SET_ANGLE_SNAP),
+    (CATEGORY_CONFIG, OP_SET_LOD),
+    (CATEGORY_CONFIG, OP_SET_MOTION_SYNC),
+    (CATEGORY_CONFIG, OP_SET_RIPPLE_CONTROL),
+    (CATEGORY_CONFIG, OP_SET_HYPER_MODE),
+    (CATEGORY_CONFIG, OP_SET_XY_SPLIT),
+    (CATEGORY_CONFIG, OP_SET_TRACKING_MODE),
+    (CATEGORY_CONFIG, OP_SET_ANGLE_TUNE),
+    (CATEGORY_LIGHTING, OP_SET_DPI_COLORS),
+];
+
+/// Request length byte of the DPI stage table write: profile, count and
+/// six 4-byte slots, whatever the count.
+pub(crate) const DPI_TABLE_WRITE_LEN: u8 = 0x1A;
+/// Number of 4-byte stage slots in the DPI table read/write.
+pub(crate) const DPI_TABLE_SLOTS: usize = 6;
+/// Request length byte of the DPI colour read/write: profile and six RGB
+/// triplets.
+pub(crate) const DPI_COLORS_LEN: u8 = 0x13;
 
 // Dangerous category-0x00 writes (see `check_command_allowed`).
 /// System sub-command: param 0xB0 enters the bootloader, 0xC0 factory-resets.
@@ -213,6 +258,8 @@ pub(crate) fn command_opcode(command: &[u8; 64]) -> u8 {
 /// 0xC0 = factory reset), profile reset (category 0x00, opcode 0x0D; only to
 /// be exposed through a dedicated API), dongle VID/PID rewrite (category
 /// 0x00, opcode 0x10) and everything in the bootloader category 0xB0.
+/// Beyond that, a write (opcode bit 7 clear) is only sent if it is on the
+/// [`ALLOWED_WRITES`] list; reads are always allowed.
 pub(crate) fn check_command_allowed(command: &[u8; 64]) -> Result<()> {
     let category = command_category(command);
     let opcode = command_opcode(command);
@@ -223,6 +270,9 @@ pub(crate) fn check_command_allowed(command: &[u8; 64]) -> Result<()> {
         }
         (CATEGORY_GENERAL, OP_RESET_PROFILE) => Some("profile reset is blocked"),
         (CATEGORY_GENERAL, OP_SET_USB_ID) => Some("dongle VID/PID rewrite is blocked"),
+        (c, o) if o & 0x80 == 0 && !ALLOWED_WRITES.contains(&(c, o)) => {
+            Some("write command is not on the allowlist")
+        }
         _ => None,
     };
     match blocked {
@@ -241,6 +291,27 @@ pub(crate) fn response_delay(command: &[u8; 64]) -> Duration {
         | (CATEGORY_GENERAL, OP_GET_BATTERY)
         | (CATEGORY_CONFIG, OP_GET_DPI_STAGES) => Duration::from_millis(100),
         _ => Duration::from_millis(15),
+    }
+}
+
+/// How long to wait after a completed write before reading the setting
+/// back. The web app waits 200 ms after polling, LOD, debounce and the
+/// sensor toggles, 100 ms after 20K FPS, and nothing after the active
+/// stage; the rest get 100 ms here.
+pub(crate) fn settle_delay(command: &[u8; 64]) -> Duration {
+    match (command_category(command), command_opcode(command)) {
+        (CATEGORY_CONFIG, OP_SET_ACTIVE_DPI) => Duration::from_millis(15),
+        (CATEGORY_CONFIG, OP_SET_TRACKING_MODE) => Duration::from_millis(100),
+        (CATEGORY_CONFIG, OP_SET_POLLING_RATE)
+        | (CATEGORY_CONFIG, OP_SET_LOD)
+        | (CATEGORY_CONFIG, OP_SET_MOTION_SYNC)
+        | (CATEGORY_CONFIG, OP_SET_ANGLE_SNAP)
+        | (CATEGORY_CONFIG, OP_SET_RIPPLE_CONTROL)
+        | (CATEGORY_CONFIG, OP_SET_ANGLE_TUNE)
+        | (CATEGORY_CONFIG, OP_SET_HYPER_MODE)
+        | (CATEGORY_GENERAL, OP_SET_DEBOUNCE)
+        | (CATEGORY_GENERAL, OP_SET_SLEEP_TIME) => Duration::from_millis(200),
+        _ => Duration::from_millis(100),
     }
 }
 
@@ -486,5 +557,48 @@ mod tests {
         let polling = build_command(DEVICE_ID_MOUSE, 2, CATEGORY_CONFIG, 0x00, &[1, 1]);
         assert!(check_command_allowed(&polling).is_ok());
         assert!(check_command_allowed(&lod_cmd()).is_ok());
+        // X/Y split (category 0x01, opcode 0x0D) shares its opcode with
+        // profile reset (category 0x00).
+        let xy = build_command(
+            DEVICE_ID_MOUSE,
+            2,
+            CATEGORY_CONFIG,
+            OP_SET_XY_SPLIT,
+            &[3, 0],
+        );
+        assert!(check_command_allowed(&xy).is_ok());
+    }
+
+    #[test]
+    fn writes_outside_the_allowlist_are_blocked() {
+        let blocked = [
+            // set button, macro allocate / write / delete
+            build_command(DEVICE_ID_MOUSE, 6, 0x03, 0x00, &[1, 1]),
+            build_command(DEVICE_ID_MOUSE, 6, 0x04, 0x01, &[0, 1]),
+            build_command(DEVICE_ID_MOUSE, 8, 0x04, 0x03, &[0, 1]),
+            build_command(DEVICE_ID_MOUSE, 2, 0x04, 0x02, &[0, 1]),
+            // lighting effect, glass mode, adaptive DPI, fast actuation
+            build_command(DEVICE_ID_MOUSE, 8, CATEGORY_LIGHTING, 0x00, &[1]),
+            build_command(DEVICE_ID_MOUSE, 1, CATEGORY_CONFIG, 0x0E, &[1]),
+            build_command(DEVICE_ID_MOUSE, 8, CATEGORY_CONFIG, 0x1A, &[1]),
+            build_command(DEVICE_ID_MOUSE, 3, CATEGORY_GENERAL, 0x1A, &[1]),
+        ];
+        for cmd in &blocked {
+            assert!(
+                matches!(check_command_allowed(cmd), Err(Error::Unsupported(_))),
+                "{:02X?}",
+                &cmd[..8]
+            );
+        }
+        for &(category, opcode) in ALLOWED_WRITES {
+            let cmd = build_command(DEVICE_ID_MOUSE, 2, category, opcode, &[1, 0]);
+            assert!(
+                check_command_allowed(&cmd).is_ok(),
+                "{category:#x} {opcode:#x}"
+            );
+        }
+        // Reads of unknown opcodes stay allowed.
+        let read = build_command(DEVICE_ID_MOUSE, 2, CATEGORY_CONFIG, 0x8F, &[]);
+        assert!(check_command_allowed(&read).is_ok());
     }
 }
