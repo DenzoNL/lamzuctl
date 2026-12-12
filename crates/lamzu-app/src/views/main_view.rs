@@ -2,12 +2,13 @@
 //! view-model. All writes go through [`MainView::write`] → view-model →
 //! agent thread; agent events come back through [`MainView::on_agent`].
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectEvent;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, anchored,
     deferred, div, prelude::FluentBuilder as _, px,
@@ -22,8 +23,8 @@ use lamzu_ipc::{Change, Link};
 
 use crate::assets::Glyph;
 use crate::theme::{
-    self, COLUMN_WIDTH, CONTROL_RADIUS, FONT_MONO, LINE_MD, ROW_HEIGHT, SPACE_1, SPACE_2, SPACE_3,
-    SPACE_4, SPACE_5, SPACE_6, TEXT_SM,
+    self, COLUMN_WIDTH, LINE_MD, ROW_HEIGHT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6,
+    TEXT_SM,
 };
 use crate::ui::{self, Look, RowParts, Segment};
 
@@ -388,15 +389,14 @@ impl MainView {
             f64::from(s.max_dpi),
             f64::from(s.step),
         );
-        let x = ui::number_state(i32::from(row.dpi.x), step, min, max, window, cx);
+        let x = ui::edit_state(i32::from(row.dpi.x), step, min, max, true, window, cx);
         let y = s
             .split
-            .then(|| ui::number_state(i32::from(row.dpi.y), step, min, max, window, cx));
+            .then(|| ui::edit_state(i32::from(row.dpi.y), step, min, max, false, window, cx));
         let mut subs = vec![self.watch_dpi(&x, window, cx)];
         if let Some(y) = &y {
             subs.push(self.watch_dpi(y, window, cx));
         }
-        x.update(cx, |s, cx| s.focus(window, cx));
         self.vm.touch();
         self.stage_cursor = stage;
         self.dpi_edit = Some(DpiEdit {
@@ -586,7 +586,6 @@ mod copy {
     pub const FPS: &str = "Runs the sensor at 20,000 frames per second.";
     pub const DEBOUNCE: &str = "Ignores switch bounce. Higher is safer, lower is faster.";
     pub const ANGLE_TUNE: &str = "Rotates the sensor axis to match your grip.";
-    pub const STAGE_EDIT: &str = "Enter saves, Esc cancels.";
 }
 
 impl MainView {
@@ -684,223 +683,95 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let tk = theme::tokens(cx);
         let stage = row.stage;
-        let editing = self.dpi_edit.as_ref().filter(|e| e.stage == stage);
-        let cursor = self.stage_cursor == stage
+        let this = cx.entity().downgrade();
+        let mut p = ui::stage::StageRowProps::new(
+            stage,
+            lamzu_app::model::format::dpi_value(row.dpi),
+            row.swatch,
+        );
+        p.active = row.active;
+        p.status = row.meta.status.clone();
+        p.highlight = row.meta.highlight;
+        p.enabled = stages.enabled;
+        p.removable = stages.can_remove;
+        p.ring = self.stage_cursor == stage
+            && self.dpi_edit.is_none()
             && self.stage_focus.is_focused(window)
             && window.last_input_was_keyboard();
-        let group: SharedString = format!("stage-{stage}").into();
-        let this = cx.entity().downgrade();
-
-        let swatch_this = this.clone();
-        let row_for_popover = row.clone();
-        let swatch = div()
-            .id(("swatch", usize::from(stage)))
-            .role(Role::Button)
-            .aria_label(format!("Stage {stage} LED colour"))
-            .relative()
-            .p(px(3.))
-            .rounded(px(4.))
-            .when(stages.enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(tk.border()))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        let r = row_for_popover.clone();
-                        let _ = swatch_this.update(cx, |v, cx| v.open_color(stage, &r, window, cx));
-                    })
-            })
-            .child(ui::led_swatch(row.swatch, cx))
-            .when(self.color_popover == Some(stage), |d| {
-                d.child(self.color_popover_el(stage, row, cx))
-            });
-
-        let label = div()
-            .flex()
-            .items_center()
-            .gap(SPACE_3)
-            .child(ui::radio_dot(row.active, cx))
-            .child(swatch)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(SPACE_2)
-                            .line_height(LINE_MD)
-                            .child(format!("Stage {stage}"))
-                            .when(row.active, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(TEXT_SM)
-                                        .text_color(tk.muted())
-                                        .child("Active"),
-                                )
-                            }),
-                    )
-                    .when(editing.is_some(), |d| {
-                        d.child(ui::muted(copy::STAGE_EDIT, cx))
-                    })
-                    .when_some(
-                        match &row.meta.status {
-                            RowStatus::Failed { reason } => Some(reason.clone()),
-                            _ => None,
-                        },
-                        |d, r| d.child(ui::failure_line(&r, cx)),
-                    ),
-            );
-
-        let value: AnyElement = match editing {
-            Some(e) => div()
-                .flex()
-                .items_center()
-                .gap(SPACE_2)
-                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
-                        if let Some(e) = &mut this.dpi_edit {
-                            e.cancelled = true;
-                        }
-                        this.finish_dpi_edit(false, window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .when(e.y.is_some(), |d| d.child(ui::muted("X", cx)))
-                .child(ui::number_field(
-                    &e.x,
-                    None,
-                    format!("Stage {stage} DPI"),
-                    px(88.),
-                ))
-                .when_some(e.y.as_ref(), |d, y| {
-                    d.child(ui::muted("Y", cx)).child(ui::number_field(
-                        y,
-                        None,
-                        format!("Stage {stage} vertical DPI"),
-                        px(88.),
-                    ))
-                })
-                .child(
-                    div()
-                        .w(px(24.))
-                        .text_size(TEXT_SM)
-                        .text_color(tk.muted())
-                        .font_family(FONT_MONO)
-                        .child("DPI"),
-                )
-                .into_any_element(),
-            None => {
-                let edit_this = this.clone();
-                let remove_this = this.clone();
-                let remaining: Vec<DpiStage> = stages
-                    .rows
-                    .iter()
-                    .filter(|r| r.stage != stage)
-                    .map(|r| r.dpi)
-                    .collect();
+        p.editor = self
+            .dpi_edit
+            .as_ref()
+            .filter(|e| e.stage == stage)
+            .map(|e| {
                 div()
                     .flex()
                     .items_center()
-                    .gap(SPACE_1)
-                    .children(ui::row_status(&row.meta.status, true, cx))
-                    .when(stages.enabled, |d| {
-                        d.child(
-                            ui::icon_button(
-                                ("edit", usize::from(stage)),
-                                Glyph::Pencil,
-                                format!("Edit stage {stage}"),
-                                move |_, window, cx| {
-                                    let _ = edit_this
-                                        .update(cx, |v, cx| v.start_dpi_edit(stage, window, cx));
-                                },
-                                cx,
-                            )
-                            .invisible()
-                            .group_hover(group.clone(), |s| s.visible()),
-                        )
-                    })
-                    .when(stages.can_remove, |d| {
-                        d.child(
-                            ui::icon_button(
-                                ("remove", usize::from(stage)),
-                                Glyph::X,
-                                format!("Remove stage {stage}"),
-                                move |_, _, cx| {
-                                    let stages = remaining.clone();
-                                    let _ = remove_this.update(cx, |v, cx| {
-                                        v.write(Change::Setting(Setting::DpiStages(stages)), cx)
-                                    });
-                                },
-                                cx,
-                            )
-                            .invisible()
-                            .group_hover(group.clone(), |s| s.visible()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .text_right()
-                            .font_family(FONT_MONO)
-                            .when(row.active, |d| d.font_weight(FontWeight::MEDIUM))
-                            .child(lamzu_app::model::format::dpi_value(row.dpi)),
-                    )
-                    .child(
-                        div()
-                            .w(px(24.))
-                            .text_size(TEXT_SM)
-                            .text_color(tk.muted())
-                            .font_family(FONT_MONO)
-                            .child("DPI"),
-                    )
-                    .into_any_element()
-            }
-        };
-
-        let click_this = this.clone();
-        let el = div()
-            .id(("stage", usize::from(stage)))
-            .group(group)
-            .role(Role::RadioButton)
-            .aria_label(format!(
-                "Stage {stage}, {} DPI",
-                lamzu_app::model::format::dpi_value(row.dpi)
-            ))
-            .aria_selected(row.active)
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(SPACE_4)
-            .min_h(ROW_HEIGHT)
-            .py(px(2.))
-            .mx(-SPACE_2)
-            .px(SPACE_2)
-            .rounded(CONTROL_RADIUS)
-            .when(row.active, |d| d.bg(tk.subtle()))
-            .when(row.meta.highlight, |d| d.bg(tk.highlight()))
-            .when(stages.enabled, |d| {
-                d.cursor_pointer().hover(|s| s.bg(tk.subtle())).on_click(
-                    move |ev: &ClickEvent, window, cx| {
-                        let _ = click_this.update(cx, |v, cx| {
-                            v.stage_cursor = stage;
-                            v.stage_focus.focus(window, cx);
-                            if ev.click_count() >= 2 {
-                                v.start_dpi_edit(stage, window, cx);
-                            } else {
-                                v.write(Change::Setting(Setting::ActiveDpiStage(stage)), cx);
+                    .gap(SPACE_2)
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "escape" {
+                            if let Some(e) = &mut this.dpi_edit {
+                                e.cancelled = true;
                             }
-                        });
-                    },
-                )
-            })
-            .child(label)
-            .child(value);
-        let el = ui::ring(el, cursor, window, cx);
-        el.into_any_element()
+                            this.finish_dpi_edit(false, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .when(e.y.is_some(), |d| d.child(ui::muted("X", cx)))
+                    .child(ui::number_field(
+                        &e.x,
+                        None,
+                        format!("Stage {stage} DPI"),
+                        px(88.),
+                    ))
+                    .when_some(e.y.as_ref(), |d, y| {
+                        d.child(ui::muted("Y", cx)).child(ui::number_field(
+                            y,
+                            None,
+                            format!("Stage {stage} vertical DPI"),
+                            px(88.),
+                        ))
+                    })
+                    .into_any_element()
+            });
+        p.popover =
+            (self.color_popover == Some(stage)).then(|| self.color_popover_el(stage, row, cx));
+
+        let t = this.clone();
+        p.on_click = Some(Rc::new(move |ev: &ClickEvent, window, cx| {
+            let double = ev.click_count() >= 2;
+            let _ = t.update(cx, |v, cx| {
+                v.stage_cursor = stage;
+                v.stage_focus.focus(window, cx);
+                if double {
+                    v.start_dpi_edit(stage, window, cx);
+                } else {
+                    v.write(Change::Setting(Setting::ActiveDpiStage(stage)), cx);
+                }
+            });
+        }));
+        let t = this.clone();
+        let r = row.clone();
+        p.on_swatch = Some(Rc::new(move |_, window, cx| {
+            let _ = t.update(cx, |v, cx| v.open_color(stage, &r, window, cx));
+        }));
+        let t = this.clone();
+        p.on_edit = Some(Rc::new(move |_, window, cx| {
+            let _ = t.update(cx, |v, cx| v.start_dpi_edit(stage, window, cx));
+        }));
+        let remaining: Vec<DpiStage> = stages
+            .rows
+            .iter()
+            .filter(|r| r.stage != stage)
+            .map(|r| r.dpi)
+            .collect();
+        p.on_remove = Some(Rc::new(move |_, _, cx| {
+            let stages = remaining.clone();
+            let _ = this.update(cx, |v, cx| {
+                v.write(Change::Setting(Setting::DpiStages(stages)), cx)
+            });
+        }));
+        ui::stage::stage_row(p, window, cx)
     }
 
     fn color_popover_el(

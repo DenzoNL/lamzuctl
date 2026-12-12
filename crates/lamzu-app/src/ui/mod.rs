@@ -9,6 +9,8 @@
 //! Interactive components take a [`Look`] so the `--gallery` window can show
 //! hover and focus without a pointer; screens pass [`Look::Live`].
 
+pub mod stage;
+
 use std::time::Duration;
 
 use gpui_kit::component::button::Button;
@@ -493,6 +495,29 @@ pub fn number_state(
             .min(min)
             .max(max)
     })
+}
+
+/// Backing state for a [`number_field`] that edits a value in place:
+/// right-aligned like the value it replaces, everything selected and
+/// focused so typing replaces it.
+pub fn edit_state(
+    initial: i32,
+    step: f64,
+    min: f64,
+    max: f64,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let state = number_state(initial, step, min, max, window, cx);
+    state.update(cx, |s, cx| {
+        s.set_text_align(gpui_kit::TextAlign::Right, cx);
+        if focus {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        }
+    });
+    state
 }
 
 /// Backing state for a [`text_field`].
