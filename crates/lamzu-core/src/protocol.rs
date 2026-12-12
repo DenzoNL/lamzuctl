@@ -1,57 +1,64 @@
 //! Lamzu HID protocol constants, command building and response validation.
 //!
+//! This covers the 64-byte feature-report protocol used by every VID 0x373E /
+//! 0x37B0 model. The original Atlantis (VID 0x3554) speaks a different 16-byte
+//! output/input-report protocol and is not supported.
+//!
 //! # Packet layout
 //!
 //! Commands and responses are 64-byte feature reports with report ID 0.
 //! hidapi prepends the report ID to both buffers, so everything below is
-//! given as indices into the 65-byte hidapi buffer.
+//! given as indices into the 65-byte hidapi buffer. (The command builders
+//! work on the 64 bytes after the report ID, i.e. one less.)
 //!
-//! Command (what we send, `send_buf[1..]` is the 64-byte command):
+//! Command:
 //!
 //! ```text
 //! [0] report ID (0x00)
-//! [1] 0x00
+//! [1] 0x00            (becomes the status byte in the reply)
 //! [2] 0x00
-//! [3] device ID   (0x02 mouse, 0x00 dongle)
-//! [4] payload length
-//! [5] category    (0x00 general, 0x01 config, 0x02 lighting, ...)
-//! [6] opcode      (bit 7 set = read)
-//! [7..] parameters (usually the profile ID first)
+//! [3] device ID       (0x02 mouse, 0x00 dongle, 0x01 dongle USB identity)
+//! [4] length          (bytes from [7] on; for reads, the expected reply size)
+//! [5] category        (0x00 general, 0x01 config, 0x02 lighting, 0x03 buttons,
+//!                      0x04 macros, 0xB0 bootloader)
+//! [6] opcode          (bit 7 set = read)
+//! [7..] parameters    (usually the 1-based profile ID first)
 //! ```
 //!
-//! Response, [`STANDARD`] layout (what hidapi returns on every platform; the
-//! device mirrors the request header and stamps a status marker):
+//! Response: the request header echoed back, with a status byte at [1]:
 //!
 //! ```text
 //! [0] report ID (0x00)
-//! [1] status marker, 0xA0..=0xAF on success
+//! [1] status          (see below)
 //! [2] (unused)
-//! [3] device ID
-//! [4] payload length
+//! [3] device ID echo
+//! [4] length echo
 //! [5] category echo
 //! [6] opcode echo
-//! [7..] data, see `Response::data`
+//! [7..] data          (per-profile reads: [7] = profile echo, [8..] = value)
 //! ```
 //!
-//! The official web app also knows a "hidIndex = 1" layout in which the same
-//! response arrives one byte to the left ([`SHIFTED`]). That is how a WebHID
-//! buffer looks on platforms that strip the report ID; hidapi always keeps
-//! the report ID, so it is not expected here. It is recognized only so the
-//! firmware query keeps its historical fallback; every other command reports
-//! [`Error::Unsupported`] for it.
+//! Status byte, following the official web app's retry logic
+//! (`retrySetGet`):
+//! - `0xA1`: the reply is complete.
+//! - below `0xA1` (incl. `0xA0` and `0x00`): not ready yet; read the feature
+//!   report again *without* resending, up to [`NOT_READY_REREADS`] times.
+//! - above `0xA1`: rejected/busy; resend the command.
 //!
-//! Evidence for the category echo at [5]: the web app's firmware programming
-//! loop waits for `response[5 - hidIndex] == request[4]` (the category byte,
-//! 0xB0) in its verify step. The opcode echo at [6] and the marker at [1] are
-//! checked by the web app for every read and are verified on a Maya X 8K.
+//! The web app's "hidIndex = 1" case (everything one byte to the left) is a
+//! WebHID artifact on platforms that strip the report ID. hidapi always keeps
+//! the report ID, so that layout never applies here.
 //!
-//! All response offsets live in [`ResponseLayout`] and the `DATA_*`
-//! constants below, so a protocol correction is a change in this file.
+//! All response offsets live in [`ResponseLayout`] / [`LAYOUT`] and the
+//! `DATA_*` constants below, so a protocol correction is a change in this
+//! file.
 //!
-//! This library only implements the "new protocol" (`IsNewProtocol = 1` in
-//! the web app's model table, true for every current model): per-profile
-//! queries carry the profile ID as the first parameter and the device echoes
-//! it as the first data byte.
+//! Only the "new protocol" (`IsNewProtocol = 1` in the web app's model table,
+//! true for every current model) is implemented: per-profile queries carry
+//! the profile ID as the first parameter and the device echoes it as the
+//! first data byte.
+
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 
@@ -63,6 +70,8 @@ pub(crate) const DEVICE_ID_MOUSE: u8 = 0x02;
 pub(crate) const CATEGORY_GENERAL: u8 = 0x00;
 pub(crate) const CATEGORY_CONFIG: u8 = 0x01;
 pub(crate) const CATEGORY_LIGHTING: u8 = 0x02;
+/// Bootloader / flash programming. Never sent by this library.
+const CATEGORY_BOOTLOADER: u8 = 0xB0;
 
 // Read opcodes (bit 7 set = read). The opcode alone is not unique: the
 // category byte disambiguates (e.g. 0x88 is debounce in category 0x00 and LOD
@@ -87,19 +96,36 @@ pub(crate) const OP_GET_FIRMWARE_VERSION: u8 = 0x81; // Category 0x00 (no catego
 pub(crate) const OP_SET_PROFILE: u8 = 0x05;
 pub(crate) const OP_SET_ACTIVE_DPI: u8 = 0x02;
 
+// Dangerous category-0x00 writes (see `check_command_allowed`).
+/// System sub-command: param 0xB0 enters the bootloader, 0xC0 factory-resets.
+const OP_SYSTEM: u8 = 0x00;
+/// Resets a profile to defaults.
+const OP_RESET_PROFILE: u8 = 0x0D;
+/// Rewrites the dongle's USB VID/PID.
+const OP_SET_USB_ID: u8 = 0x10;
+
 /// Command byte offsets (into the 64-byte command, without report ID).
 const CMD_DEVICE: usize = 2;
 const CMD_CATEGORY: usize = 4;
 const CMD_OPCODE: usize = 5;
 
-/// Valid status markers.
-const MARKER_OK: std::ops::RangeInclusive<u8> = 0xA0..=0xAF;
+/// Status byte value of a complete reply.
+pub(crate) const STATUS_READY: u8 = 0xA1;
 
-/// Offsets of the header fields in a response buffer.
+/// How often to re-read a not-ready reply before resending.
+pub(crate) const NOT_READY_REREADS: u32 = 30;
+
+/// Wait between re-reads of a not-ready reply (the web app's `commonDelay`).
+pub(crate) const REREAD_INTERVAL: Duration = Duration::from_millis(15);
+
+/// How many times to send a command before giving up.
+pub(crate) const MAX_SENDS: u32 = 5;
+
+/// Offsets of the header fields in a response buffer (hidapi indices).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResponseLayout {
-    /// Status marker (0xA0..=0xAF on success).
-    pub marker: usize,
+    /// Status byte.
+    pub status: usize,
     /// Category echo.
     pub category: usize,
     /// Opcode echo.
@@ -108,20 +134,12 @@ pub(crate) struct ResponseLayout {
     pub data: usize,
 }
 
-/// Response layout returned by hidapi (report ID kept at [0]).
-pub(crate) const STANDARD: ResponseLayout = ResponseLayout {
-    marker: 1,
+/// The response layout returned by hidapi (report ID kept at [0]).
+pub(crate) const LAYOUT: ResponseLayout = ResponseLayout {
+    status: 1,
     category: 5,
     opcode: 6,
     data: 7,
-};
-
-/// The web app's "hidIndex = 1" layout: everything one byte to the left.
-pub(crate) const SHIFTED: ResponseLayout = ResponseLayout {
-    marker: 0,
-    category: 4,
-    opcode: 5,
-    data: 6,
 };
 
 // Data offsets, relative to `ResponseLayout::data`, per command.
@@ -179,105 +197,111 @@ pub(crate) fn command_opcode(command: &[u8; 64]) -> u8 {
     command[CMD_OPCODE]
 }
 
-/// Check whether `response` answers `command` and in which layout.
+/// Refuse commands that can brick, reset or re-identify the device.
 ///
-/// A response matches when its marker is a success marker and both the
-/// category and opcode echo match the command. Returns `None` for an error
-/// marker or a stale / not-yet-ready response.
-pub(crate) fn match_response(command: &[u8; 64], response: &[u8]) -> Option<ResponseLayout> {
+/// Blocked: the category-0x00 system command (0xB0 = enter bootloader,
+/// 0xC0 = factory reset), profile reset (category 0x00, opcode 0x0D; only to
+/// be exposed through a dedicated API), dongle VID/PID rewrite (category
+/// 0x00, opcode 0x10) and everything in the bootloader category 0xB0.
+pub(crate) fn check_command_allowed(command: &[u8; 64]) -> Result<()> {
     let category = command_category(command);
     let opcode = command_opcode(command);
-    [STANDARD, SHIFTED].into_iter().find(|layout| {
-        let at = |i: usize| response.get(i).copied();
-        at(layout.marker).is_some_and(|m| MARKER_OK.contains(&m))
-            && at(layout.category) == Some(category)
-            && at(layout.opcode) == Some(opcode)
+    let blocked = match (category, opcode) {
+        (CATEGORY_BOOTLOADER, _) => Some("bootloader / flash commands are blocked"),
+        (CATEGORY_GENERAL, OP_SYSTEM) => {
+            Some("system command (bootloader entry / factory reset) is blocked")
+        }
+        (CATEGORY_GENERAL, OP_RESET_PROFILE) => Some("profile reset is blocked"),
+        (CATEGORY_GENERAL, OP_SET_USB_ID) => Some("dongle VID/PID rewrite is blocked"),
+        _ => None,
+    };
+    match blocked {
+        Some(reason) => Err(Error::Unsupported(reason)),
+        None => Ok(()),
+    }
+}
+
+/// How long to wait between sending a command and the first read.
+///
+/// The web app waits its `commonDelay` (15 ms) for most commands and 100 ms
+/// for firmware version, battery and DPI stage reads.
+pub(crate) fn response_delay(command: &[u8; 64]) -> Duration {
+    match (command_category(command), command_opcode(command)) {
+        (CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION)
+        | (CATEGORY_GENERAL, OP_GET_BATTERY)
+        | (CATEGORY_CONFIG, OP_GET_DPI_STAGES) => Duration::from_millis(100),
+        _ => Duration::from_millis(15),
+    }
+}
+
+/// What to do with a reply read back for a command.
+#[derive(Debug)]
+pub(crate) enum Reply {
+    /// Complete reply to this command.
+    Ready(Response),
+    /// Status below 0xA1: read the feature report again without resending.
+    NotReady,
+    /// Status above 0xA1, or a complete reply to a different command:
+    /// resend.
+    Resend,
+}
+
+/// Classify a reply read back after sending `command`.
+pub(crate) fn classify_reply(command: &[u8; 64], bytes: Vec<u8>) -> Reply {
+    let at = |i: usize| bytes.get(i).copied();
+    let status = at(LAYOUT.status).unwrap_or(0);
+    if status < STATUS_READY {
+        return Reply::NotReady;
+    }
+    if status > STATUS_READY {
+        return Reply::Resend;
+    }
+    if at(LAYOUT.category) != Some(command_category(command))
+        || at(LAYOUT.opcode) != Some(command_opcode(command))
+    {
+        // A finished reply, but to some other command (e.g. from another
+        // process, or left over from before): ask again.
+        return Reply::Resend;
+    }
+    Reply::Ready(Response {
+        bytes,
+        opcode: command_opcode(command),
     })
 }
 
-/// A validated response.
+/// A complete reply whose category and opcode echo match the command.
 #[derive(Debug, Clone)]
 pub(crate) struct Response {
     bytes: Vec<u8>,
-    layout: ResponseLayout,
     opcode: u8,
 }
 
 impl Response {
-    /// Validate `bytes` as the answer to `command`.
-    pub(crate) fn parse(command: &[u8; 64], bytes: Vec<u8>) -> Option<Self> {
-        let layout = match_response(command, &bytes)?;
-        Some(Self {
-            bytes,
-            layout,
-            opcode: command_opcode(command),
-        })
-    }
-
-    /// The response's layout.
-    #[cfg(test)]
-    pub(crate) fn layout(&self) -> ResponseLayout {
-        self.layout
-    }
-
-    fn require_standard(&self) -> Result<()> {
-        if self.layout == STANDARD {
-            Ok(())
-        } else {
-            Err(Error::Unsupported(
-                "byte-shifted (hidIndex=1) response layout; only the firmware query supports it",
-            ))
-        }
-    }
-
-    /// Data byte `index` (relative to the data start) in the standard layout.
+    /// Data byte `index` (relative to the data start).
     pub(crate) fn data(&self, index: usize) -> Result<u8> {
-        self.require_standard()?;
-        self.byte(self.layout.data + index)
-    }
-
-    /// Data from `index` (relative to the data start) to the end, in the
-    /// standard layout.
-    pub(crate) fn data_from(&self, index: usize) -> Result<&[u8]> {
-        self.require_standard()?;
-        Ok(self
-            .bytes
-            .get(self.layout.data + index..)
-            .unwrap_or_default())
-    }
-
-    /// True when the response is in the standard layout and every data byte
-    /// is zero: what the dongle answers for a sleeping mouse.
-    pub(crate) fn has_zero_data(&self) -> bool {
-        self.layout == STANDARD
-            && self
-                .bytes
-                .get(self.layout.data..)
-                .unwrap_or_default()
-                .iter()
-                .all(|&b| b == 0)
-    }
-
-    /// Data byte `index` in whichever layout the response arrived in.
-    ///
-    /// Only for commands whose payload is known to be layout-independent
-    /// (the firmware query, per the web app).
-    pub(crate) fn data_any_layout(&self, index: usize) -> Result<u8> {
-        self.byte(self.layout.data + index)
-    }
-
-    fn byte(&self, index: usize) -> Result<u8> {
+        let i = LAYOUT.data + index;
         self.bytes
-            .get(index)
+            .get(i)
             .copied()
             .ok_or_else(|| Error::BadResponse {
                 opcode: self.opcode,
                 reason: format!(
                     "response too short: expected at least {} bytes, got {}",
-                    index + 1,
+                    i + 1,
                     self.bytes.len()
                 ),
             })
+    }
+
+    /// Data from `index` (relative to the data start) to the end.
+    pub(crate) fn data_from(&self, index: usize) -> &[u8] {
+        self.bytes.get(LAYOUT.data + index..).unwrap_or_default()
+    }
+
+    /// True when every data byte is zero: what the dongle answers for a
+    /// sleeping mouse.
+    pub(crate) fn has_zero_data(&self) -> bool {
+        self.data_from(0).iter().all(|&b| b == 0)
     }
 }
 
@@ -330,68 +354,97 @@ mod tests {
         build_command(DEVICE_ID_MOUSE, 0x02, CATEGORY_CONFIG, OP_GET_LOD, &[1])
     }
 
-    #[test]
-    fn standard_response_matches() {
-        let resp = [0x00, 0xA1, 0x00, 0x02, 0x02, 0x01, 0x88, 0x01, 0x02];
-        assert_eq!(match_response(&lod_cmd(), &resp), Some(STANDARD));
-        let r = Response::parse(&lod_cmd(), resp.to_vec()).unwrap();
-        assert_eq!(r.data(DATA_PROFILE_VALUE).unwrap(), 0x02);
+    fn reply(status: u8, category: u8, opcode: u8) -> Vec<u8> {
+        vec![0x00, status, 0x00, 0x02, 0x02, category, opcode, 0x01, 0x02]
     }
 
     #[test]
-    fn marker_range() {
-        for marker in [0xA0, 0xAF] {
-            let resp = [0x00, marker, 0x00, 0x02, 0x02, 0x01, 0x88];
-            assert!(match_response(&lod_cmd(), &resp).is_some());
+    fn ready_reply() {
+        match classify_reply(&lod_cmd(), reply(0xA1, 0x01, 0x88)) {
+            Reply::Ready(r) => assert_eq!(r.data(DATA_PROFILE_VALUE).unwrap(), 0x02),
+            other => panic!("{other:?}"),
         }
-        for marker in [0x00, 0x9F, 0xB0] {
-            let resp = [0x00, marker, 0x00, 0x02, 0x02, 0x01, 0x88];
-            assert!(match_response(&lod_cmd(), &resp).is_none());
+    }
+
+    #[test]
+    fn status_state_machine() {
+        // Below 0xA1 (incl. 0xA0, formerly accepted): not ready, re-read.
+        for status in [0x00, 0x9F, 0xA0] {
+            assert!(matches!(
+                classify_reply(&lod_cmd(), reply(status, 0x01, 0x88)),
+                Reply::NotReady
+            ));
         }
-        assert!(match_response(&lod_cmd(), &[]).is_none());
-    }
-
-    #[test]
-    fn category_mismatch_is_stale() {
-        // Same opcode 0x88, but category 0x00 (debounce) instead of 0x01 (LOD).
-        let resp = [0x00, 0xA1, 0x00, 0x02, 0x02, 0x00, 0x88, 0x01, 0x02];
-        assert!(match_response(&lod_cmd(), &resp).is_none());
-    }
-
-    #[test]
-    fn opcode_mismatch_is_stale() {
-        // Echo of a previous polling-rate query.
-        let resp = [0x00, 0xA1, 0x00, 0x02, 0x02, 0x01, 0x80, 0x01, 0x40];
-        assert!(match_response(&lod_cmd(), &resp).is_none());
-    }
-
-    #[test]
-    fn echo_only_at_layout_offset() {
-        // Opcode at [5] with marker at [1] was accepted by the old
-        // either-offset check; it matches neither layout.
-        let resp = [0x00, 0xA1, 0x00, 0x02, 0x01, 0x88, 0x00, 0x02];
-        assert!(match_response(&lod_cmd(), &resp).is_none());
-    }
-
-    #[test]
-    fn shifted_layout_is_recognized_but_unsupported_for_data() {
-        let resp = [0xA1, 0x00, 0x02, 0x02, 0x01, 0x88, 0x01, 0x02];
-        let r = Response::parse(&lod_cmd(), resp.to_vec()).unwrap();
-        assert_eq!(r.layout(), SHIFTED);
+        // Above 0xA1: resend.
+        for status in [0xA2, 0xA3, 0xFF] {
+            assert!(matches!(
+                classify_reply(&lod_cmd(), reply(status, 0x01, 0x88)),
+                Reply::Resend
+            ));
+        }
         assert!(matches!(
-            r.data(DATA_PROFILE_VALUE),
-            Err(Error::Unsupported(_))
+            classify_reply(&lod_cmd(), vec![]),
+            Reply::NotReady
         ));
-        assert_eq!(r.data_any_layout(DATA_PROFILE_VALUE).unwrap(), 0x02);
+    }
+
+    #[test]
+    fn category_mismatch_is_resent() {
+        // Same opcode 0x88, but category 0x00 (debounce) instead of 0x01 (LOD).
+        assert!(matches!(
+            classify_reply(&lod_cmd(), reply(0xA1, 0x00, 0x88)),
+            Reply::Resend
+        ));
+    }
+
+    #[test]
+    fn opcode_mismatch_is_resent() {
+        // A finished reply to a previous polling-rate query.
+        assert!(matches!(
+            classify_reply(&lod_cmd(), reply(0xA1, 0x01, 0x80)),
+            Reply::Resend
+        ));
+    }
+
+    #[test]
+    fn opcode_at_category_offset_is_not_an_echo() {
+        // The old code also accepted the opcode at [5]; hidapi never shifts.
+        let shifted = vec![0x00, 0xA1, 0x00, 0x02, 0x01, 0x88, 0x00, 0x02];
+        assert!(matches!(classify_reply(&lod_cmd(), shifted), Reply::Resend));
     }
 
     #[test]
     fn short_response_is_bad_response() {
-        let resp = [0x00, 0xA1, 0x00, 0x02, 0x02, 0x01, 0x88];
-        let r = Response::parse(&lod_cmd(), resp.to_vec()).unwrap();
+        let Reply::Ready(r) = classify_reply(&lod_cmd(), reply(0xA1, 0x01, 0x88)[..7].to_vec())
+        else {
+            panic!("expected a ready reply");
+        };
         assert!(matches!(
             r.data(DATA_PROFILE_VALUE),
             Err(Error::BadResponse { opcode: 0x88, .. })
         ));
+    }
+
+    #[test]
+    fn dangerous_commands_are_blocked() {
+        let blocked = [
+            build_command(DEVICE_ID_MOUSE, 1, CATEGORY_GENERAL, OP_SYSTEM, &[0xB0]),
+            build_command(DEVICE_ID_MOUSE, 2, CATEGORY_GENERAL, OP_SYSTEM, &[0xC0, 1]),
+            build_command(DEVICE_ID_MOUSE, 1, CATEGORY_GENERAL, OP_RESET_PROFILE, &[1]),
+            build_command(DEVICE_ID_DONGLE, 8, CATEGORY_GENERAL, OP_SET_USB_ID, &[]),
+            build_command(DEVICE_ID_MOUSE, 8, CATEGORY_BOOTLOADER, 0x01, &[]),
+            build_command(DEVICE_ID_MOUSE, 6, CATEGORY_BOOTLOADER, 0x80, &[]),
+        ];
+        for cmd in &blocked {
+            assert!(
+                matches!(check_command_allowed(cmd), Err(Error::Unsupported(_))),
+                "{:02X?}",
+                &cmd[..8]
+            );
+        }
+        // Polling rate set (category 0x01, opcode 0x00) is not the system command.
+        let polling = build_command(DEVICE_ID_MOUSE, 2, CATEGORY_CONFIG, 0x00, &[1, 1]);
+        assert!(check_command_allowed(&polling).is_ok());
+        assert!(check_command_allowed(&lod_cmd()).is_ok());
     }
 }

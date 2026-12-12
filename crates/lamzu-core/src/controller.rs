@@ -76,30 +76,57 @@ impl<T: Transport> DeviceController<T> {
         self
     }
 
-    fn sleep_ms(&self, ms: u64) {
+    fn sleep(&self, duration: Duration) {
         if self.delays {
-            std::thread::sleep(Duration::from_millis(ms));
+            std::thread::sleep(duration);
         }
     }
 
-    /// Send a command and return the validated response.
-    ///
-    /// The device intermittently returns a stale or not-yet-ready response,
-    /// especially right after a write such as a profile switch (or a write
-    /// from another process). Such a response carries a bad marker, or a
-    /// category / opcode echo that does not match the command we just sent,
-    /// and would otherwise be silently parsed as real data (e.g. a polling
-    /// rate of 0, making a configured profile look unconfigured). So validate
-    /// the echo (see [`Response::parse`]) and retry with a growing delay; if
-    /// every attempt is stale, fail with [`Error::StaleResponse`] rather than
-    /// returning invalid data.
-    fn send_and_receive(&self, command: &[u8; 64]) -> Result<Response> {
-        const MAX_ATTEMPTS: u32 = 5;
+    fn sleep_ms(&self, ms: u64) {
+        self.sleep(Duration::from_millis(ms));
+    }
 
-        for attempt in 0..MAX_ATTEMPTS {
-            let bytes = self.send_and_receive_once(command, 10 + u64::from(attempt) * 15)?;
-            if let Some(response) = Response::parse(command, bytes) {
-                return Ok(response);
+    /// Send a command and return its complete, matching reply.
+    ///
+    /// Follows the official web app's retry logic (see the `protocol`
+    /// module): after sending, wait (15 ms, or 100 ms for slow reads) and
+    /// read the reply. A status below 0xA1 means "not ready": read again
+    /// without resending, up to `NOT_READY_REREADS` times. A status above
+    /// 0xA1, or a finished reply to a different command (category or opcode
+    /// echo mismatch, e.g. left over from another process), means: resend.
+    /// After `MAX_SENDS` sends, fail with [`Error::StaleResponse`] rather
+    /// than parsing an unfinished reply as data.
+    fn send_and_receive(&self, command: &[u8; 64]) -> Result<Response> {
+        check_command_allowed(command)?;
+        let transport = self.transport.as_ref().ok_or(Error::Disconnected)?;
+
+        for _ in 0..MAX_SENDS {
+            // Serialize each send + read sequence against other processes:
+            // a read landing between another process's send and read would
+            // pick up the wrong reply.
+            let _transaction = match &self.lock {
+                Some(lock) => Some(lock.transaction()?),
+                None => None,
+            };
+
+            // hidapi buffers carry the report ID (0) in front.
+            let mut send_buf = [0u8; 65];
+            send_buf[1..].copy_from_slice(command);
+            transport.send_feature_report(&send_buf)?;
+            self.sleep(response_delay(command));
+
+            let mut rereads = 0;
+            loop {
+                let mut recv_buf = [0u8; 65];
+                let len = transport.get_feature_report(&mut recv_buf)?;
+                match classify_reply(command, recv_buf[..len].to_vec()) {
+                    Reply::Ready(response) => return Ok(response),
+                    Reply::NotReady if rereads < NOT_READY_REREADS => {
+                        rereads += 1;
+                        self.sleep(REREAD_INTERVAL);
+                    }
+                    Reply::NotReady | Reply::Resend => break,
+                }
             }
         }
 
@@ -131,38 +158,6 @@ impl<T: Transport> DeviceController<T> {
         }
         self.get_profile()?;
         self.send_and_receive(command)
-    }
-
-    /// One send/receive round trip.
-    fn send_and_receive_once(&self, command: &[u8; 64], delay_ms: u64) -> Result<Vec<u8>> {
-        let device = self.transport.as_ref().ok_or(Error::Disconnected)?;
-
-        // Serialize the whole round trip against other lamzuctl processes:
-        // a read landing between another process's send and receive would
-        // pick up the wrong response.
-        let _transaction = match &self.lock {
-            Some(lock) => Some(lock.transaction()?),
-            None => None,
-        };
-
-        // Send the command via Set Feature Report
-        // First byte must be Report ID (0x00)
-        let mut send_buf = [0u8; 65];
-        send_buf[0] = 0x00; // Report ID
-        send_buf[1..65].copy_from_slice(command);
-
-        device.send_feature_report(&send_buf)?;
-
-        // Give device time to process
-        self.sleep_ms(delay_ms);
-
-        // Get the response via Get Feature Report
-        let mut recv_buf = [0u8; 65];
-        recv_buf[0] = 0x00; // Report ID
-
-        let len = device.get_feature_report(&mut recv_buf)?;
-
-        Ok(recv_buf[..len].to_vec())
     }
 
     // ========================================================================
@@ -264,7 +259,7 @@ impl<T: Transport> DeviceController<T> {
         let num_stages = usize::from(response.data(DATA_DPI_STAGE_COUNT)?);
         // A truncated trailing stage (fewer than 4 bytes) is dropped.
         let stages = response
-            .data_from(DATA_DPI_STAGES)?
+            .data_from(DATA_DPI_STAGES)
             .as_chunks::<4>()
             .0
             .iter()
@@ -291,7 +286,7 @@ impl<T: Transport> DeviceController<T> {
 
         // Data: profile echo, then R, G, B per stage.
         let colors = response
-            .data_from(DATA_DPI_COLORS)?
+            .data_from(DATA_DPI_COLORS)
             .as_chunks::<3>()
             .0
             .iter()
@@ -372,19 +367,14 @@ impl<T: Transport> DeviceController<T> {
 
         let response = self.query(&cmd)?;
 
-        // NOTE: A Maya X 8K answers this query with payload bytes
-        // 00 00 00 12 00 1c (mouse) / 00 00 00 12 00 37 b0 00 01 (dongle),
-        // so both parse to "0.0.0.18" under the layout below. The real
-        // version encoding on this hardware is unknown; the distinguishing
-        // data sits past the documented field (mouse 0x001c, dongle
-        // 0x37b0 0001). Do not trust equal readings as "same firmware".
-        // The web app accepts this answer in both the standard and the
-        // byte-shifted (hidIndex=1) layout; `data_any_layout` follows suit.
+        // Data: major, minor, patch, build. A Maya X 8K mouse answers
+        // 00 00 00 12 00 1c: firmware 0.0.0.18 (the official app ships
+        // v0.0.0.19), followed by the wired USB PID 0x001C.
         Ok(FirmwareVersion {
-            major: response.data_any_layout(DATA_FIRMWARE)?,
-            minor: response.data_any_layout(DATA_FIRMWARE + 1)?,
-            patch: response.data_any_layout(DATA_FIRMWARE + 2)?,
-            build: response.data_any_layout(DATA_FIRMWARE + 3)?,
+            major: response.data(DATA_FIRMWARE)?,
+            minor: response.data(DATA_FIRMWARE + 1)?,
+            patch: response.data(DATA_FIRMWARE + 2)?,
+            build: response.data(DATA_FIRMWARE + 3)?,
         })
     }
 

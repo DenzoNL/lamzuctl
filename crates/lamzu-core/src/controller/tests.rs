@@ -202,39 +202,60 @@ fn firmware_versions() {
     );
 }
 
-/// A response in the byte-shifted (hidIndex=1) layout.
-fn shifted(category: u8, opcode: u8, data: &[u8]) -> Vec<u8> {
-    let mut r = vec![0u8; 64];
-    r[0] = 0xA1;
-    r[2] = M;
-    r[4] = category;
-    r[5] = opcode;
-    r[6..6 + data.len()].copy_from_slice(data);
+/// `response` with a different status byte.
+fn with_status(mut r: Vec<u8>, status: u8) -> Vec<u8> {
+    r[1] = status;
     r
 }
 
 #[test]
-fn firmware_in_shifted_layout() {
-    let mock = MockTransport::new().on(
-        (M, CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION, 0),
-        shifted(CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION, &[1, 2, 3, 4]),
-    );
+fn not_ready_status_is_reread_without_resending() {
+    // 0xA0 with a matching echo used to be accepted as data; it means
+    // "not ready", so the same report is read again until it says 0xA1.
+    let good = response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 55]);
+    let mock = MockTransport::new()
+        .queue(with_status(good.clone(), 0xA0))
+        .queue(vec![0; 65])
+        .on((M, CATEGORY_GENERAL, OP_GET_BATTERY, 0), good);
+    let c = controller(mock);
+    assert_eq!(c.get_battery().unwrap().percentage, 55);
+    assert_eq!(c.transport().unwrap().sends.get(), 1);
+    assert_eq!(c.transport().unwrap().reads.get(), 3);
+}
+
+#[test]
+fn rejected_status_is_resent() {
+    let good = response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 55]);
+    let mock = MockTransport::new()
+        .queue(with_status(good.clone(), 0xA3))
+        .on((M, CATEGORY_GENERAL, OP_GET_BATTERY, 0), good);
+    let c = controller(mock);
+    assert_eq!(c.get_battery().unwrap().percentage, 55);
+    assert_eq!(c.transport().unwrap().sends.get(), 2);
+}
+
+#[test]
+fn never_ready_gives_up() {
+    // Unknown command: the mock reads back an all-zero (not ready) buffer.
+    let c = controller(MockTransport::new());
+    assert!(matches!(c.get_battery(), Err(Error::StaleResponse { .. })));
+    let t = c.transport().unwrap();
+    assert_eq!(t.sends.get(), MAX_SENDS as usize);
     assert_eq!(
-        controller(mock).get_firmware_version().unwrap().to_string(),
-        "1.2.3.4"
+        t.reads.get(),
+        (MAX_SENDS * (NOT_READY_REREADS + 1)) as usize
     );
 }
 
 #[test]
-fn shifted_layout_unsupported_elsewhere() {
-    let mock = MockTransport::new().on(
-        (M, CATEGORY_GENERAL, OP_GET_BATTERY, 0),
-        shifted(CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 50]),
-    );
+fn blocked_commands_never_reach_the_device() {
+    let c = controller(MockTransport::new());
+    let factory_reset = build_command(M, 2, CATEGORY_GENERAL, 0x00, &[0xC0, 1]);
     assert!(matches!(
-        controller(mock).get_battery(),
+        c.send_and_receive(&factory_reset),
         Err(Error::Unsupported(_))
     ));
+    assert_eq!(c.transport().unwrap().sends.get(), 0);
 }
 
 #[test]
@@ -286,20 +307,20 @@ fn stale_responses_exhaust_retries() {
 #[test]
 fn stale_then_valid_response_is_retried() {
     let mock = MockTransport::new()
-        .queue(vec![0; 65]) // not ready
+        .queue(vec![0; 65]) // not ready: re-read, no resend
         .queue(response(
             M,
             CATEGORY_CONFIG,
             OP_GET_POLLING_RATE,
             &[1, 0x40],
-        )) // stale
+        )) // finished reply to another command: resend
         .on(
             (M, CATEGORY_CONFIG, OP_GET_ACTIVE_DPI, 1),
             per_profile(CATEGORY_CONFIG, OP_GET_ACTIVE_DPI, 1, 2),
         );
     let c = controller(mock);
     assert_eq!(c.get_active_dpi_stage(1).unwrap(), 2);
-    assert_eq!(c.transport().unwrap().sends.get(), 3);
+    assert_eq!(c.transport().unwrap().sends.get(), 2);
 }
 
 #[test]

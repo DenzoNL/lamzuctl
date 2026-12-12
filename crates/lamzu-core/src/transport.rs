@@ -45,6 +45,11 @@ impl HidTransport {
             .find(|d| d.path() == c_path.as_c_str())
             .map(|d| (d.vendor_id(), d.product_id()))
             .unwrap_or_default();
+        if vendor_id == crate::device_db::ATLANTIS_VID {
+            return Err(Error::Unsupported(
+                "the original Atlantis (VID 0x3554) uses a different 16-byte protocol",
+            ));
+        }
         let device = api.open_path(&c_path)?;
         Ok(Self {
             device,
@@ -99,6 +104,7 @@ pub(crate) mod mock {
         queued: RefCell<VecDeque<Vec<u8>>>,
         last_command: RefCell<Vec<u8>>,
         pub(crate) sends: Cell<usize>,
+        pub(crate) reads: Cell<usize>,
         /// Commands that were sent, as (device, category, opcode, param).
         pub(crate) log: RefCell<Vec<Key>>,
     }
@@ -135,6 +141,7 @@ pub(crate) mod mock {
         }
 
         fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+            self.reads.set(self.reads.get() + 1);
             let response = match self.queued.borrow_mut().pop_front() {
                 Some(r) => r,
                 None => {
