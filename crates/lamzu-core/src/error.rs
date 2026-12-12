@@ -18,11 +18,11 @@ pub enum Error {
 
     /// The wireless receiver answers, but the mouse itself does not.
     ///
-    /// The dongle keeps acknowledging HID commands while the mouse is asleep,
-    /// powered off, or out of range, but every mouse-sourced value reads zero
-    /// (battery 0%, profile 0, firmware 0.0.0.0). Rather than passing those
-    /// zeros off as real data, getters fail with this error so callers can
-    /// tell "mouse asleep" apart from "battery genuinely empty".
+    /// While the mouse is asleep, powered off, or out of range, the dongle
+    /// answers every mouse command with a "not ready" status (0xA0) and no
+    /// data. Once that persists for about 450 ms, getters and setters fail
+    /// with this error, so callers can tell "mouse asleep" apart from real
+    /// failures.
     #[error("mouse is not responding (asleep, powered off, or out of range); move it to wake it")]
     MouseAsleep,
 

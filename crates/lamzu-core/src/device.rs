@@ -185,11 +185,10 @@ fn select_event_interface(all: &[DeviceInfo], device: &DeviceInfo) -> Option<Dev
 ///
 /// This is used when multiple devices are found (e.g., both wired and dongle
 /// connections) to auto-select the one that's actually active. A device that's
-/// connected but not in use (e.g., dongle when mouse is in wired mode) will
-/// return all zeros, failing this check.
+/// connected but not in use (e.g., dongle when mouse is in wired mode) keeps
+/// answering "not ready", failing this check.
 fn probe_device(device: &DeviceInfo) -> bool {
-    // The dongle returns a success marker even when the mouse isn't connected,
-    // but with profile 0. `connect_path` also takes the cross-process lock.
+    // `connect_path` also takes the cross-process lock.
     DeviceController::new()
         .and_then(|mut c| {
             c.connect_path(&device.path)?;
