@@ -3,7 +3,7 @@
 use hidapi::HidApi;
 use std::ffi::CString;
 
-use crate::device::list_devices;
+use crate::device::{list_devices, new_hid_api};
 use crate::error::{Error, Result};
 use crate::lock::DeviceLock;
 use crate::protocol::*;
@@ -21,7 +21,7 @@ pub struct DeviceController {
 impl DeviceController {
     /// Create a new device controller
     pub fn new() -> Result<Self> {
-        let api = HidApi::new()?;
+        let api = new_hid_api()?;
         Ok(Self {
             api,
             device: None,

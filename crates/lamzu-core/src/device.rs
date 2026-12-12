@@ -29,6 +29,20 @@ pub struct DeviceInfo {
     pub usage: u16,
 }
 
+/// Create a [`HidApi`] context configured for shared device access.
+///
+/// On macOS hidapi opens devices exclusively by default, so a second process
+/// (CLI next to the Stream Deck plugin, or a future background agent) could
+/// not open the mouse at all. Switch to non-exclusive opens there; on other
+/// platforms device opens are already shared. Cross-process transactions are
+/// serialized by the lock in the `lock` module instead.
+pub(crate) fn new_hid_api() -> Result<HidApi> {
+    let api = HidApi::new()?;
+    #[cfg(target_os = "macos")]
+    api.set_open_exclusive(false);
+    Ok(api)
+}
+
 /// Extract interface number from Windows HID path
 /// e.g., "\\?\HID#VID_373E&PID_001E&MI_02#..." -> Some(2)
 fn extract_interface_number(path: &str) -> Option<u8> {
@@ -48,7 +62,7 @@ fn extract_interface_number(path: &str) -> Option<u8> {
 
 /// Enumerate all connected Lamzu devices (raw, unfiltered)
 pub(crate) fn list_devices_raw() -> Result<Vec<DeviceInfo>> {
-    let api = HidApi::new()?;
+    let api = new_hid_api()?;
 
     let mut devices = Vec::new();
 
