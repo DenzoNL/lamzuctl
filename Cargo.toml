@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lamzu-core", "crates/lamzuctl", "crates/lamzu-streamdeck"]
+members = ["crates/lamzu-core", "crates/lamzuctl", "crates/lamzu-streamdeck", "crates/lamzu-app", "crates/lamzud"]
 
 [workspace.package]
 version = "0.2.0"
