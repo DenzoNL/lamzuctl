@@ -142,6 +142,13 @@ const REREAD_MAX_DEFER: Duration = Duration::from_secs(3);
 /// beyond the one the write schedules.
 const OWN_SWITCH_RELINK: Duration = Duration::from_secs(6);
 
+/// How long one event read blocks. Events wake the read at once; the
+/// timeout only bounds how long an event thread outlives its device after
+/// the worker dropped it (it then sees `stop`), which only happens when
+/// the device is gone or the agent quits. It was 1 s, the agent's only
+/// wakeup more often than the SPEC §4.3 polls (docs/FOOTPRINT.md).
+const EVENT_READ_TIMEOUT_MS: i32 = 30_000;
+
 impl<C: Transport> Drop for Dev<C> {
     fn drop(&mut self) {
         self.stop_events.store(true, Ordering::Relaxed);
@@ -657,7 +664,7 @@ fn spawn_event_thread<E: Transport + Send + 'static>(
         .spawn(move || {
             let mut buf = [0u8; 64];
             while !stop.load(Ordering::Relaxed) {
-                match events.read_timeout(&mut buf, 1000) {
+                match events.read_timeout(&mut buf, EVENT_READ_TIMEOUT_MS) {
                     Ok(0) => {}
                     Ok(n) => {
                         let Some(event) = DeviceEvent::parse(&buf[..n]) else {
