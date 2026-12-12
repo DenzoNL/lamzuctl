@@ -261,9 +261,9 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 |---|---|---|---|
 | E1 | ~~Do push events fire on hardware?~~ **Done 2026-12-12: yes, through the 8K dongle.** Events seen: DPI, link up/down (sleep and cable), battery, and 0xA5 link identity. No profile event was seen; the Maya X has no profile button. See PROTOCOL.md §4. | `cargo run -p lamzu-core --example listen` | Done |
 | E2 | ~~Does polling delay auto-sleep or wake the mouse?~~ **Done 2026-12-12: no.** With a battery read every 10 s and sleep set to 60 s, the mouse still fell asleep on schedule, and about 20 queries to a sleeping mouse didn't wake it. | Read-only probe | Done |
-| E3 | Can `tray-icon` (KSNI on Linux) and gpui coexist, and can a plain agent show a tray icon on all 3 OSes? | A throwaway spike in `lamzud` | Claude |
-| E4 | Does gpui-kit's current release run on Wayland + NVIDIA and on Windows with DX11? Measure binary size and cold start. | A hello-window spike | Claude, plus a run on your Windows and Linux machines |
-| E5 | The exact write layouts for each v1 setter, checked on the Maya X | Write each one, read it back, and compare with the web app's view | Claude writes it; Dennis runs it |
+| E3 | ~~Can `tray-icon` (KSNI on Linux) and gpui coexist, and can a plain agent show a tray icon on all 3 OSes?~~ **Done 2026-12-12 (Windows).** `lamzud` tray agent with `tray-icon` =0.28.0 and a bare Win32 message loop (`unsafe` confined to one module): 0.49 MB binary, ~1.6 MB private memory, 0 CPU. The single-instance lock works; "Open lamzuctl…" spawns the app. Not yet tested: Linux (KSNI), macOS. | A throwaway spike in `lamzud` | Done (Windows) |
+| E4 | ~~Does gpui-kit's current release run on Wayland + NVIDIA and on Windows with DX11? Measure binary size and cold start.~~ **Done 2026-12-12 (Windows).** gpui-kit =0.13.0 (pins gpui-pre =0.3.16, a Longbridge snapshot of Zed, not the official gpui 0.3.0 crate) builds and renders on Windows 11 DX11. Clean release build ~2 min; stripped binary ~30 MB; first frame ~280 ms; idle ~65 MB working set, 0 CPU. Themes load from JSON with dotted keys, mapped from `theme.rs`. Geist and Geist Mono bundled (OFL). Not yet tested: Wayland + NVIDIA, macOS, AccessKit. | A hello-window spike | Done (Windows); Linux run pending |
+| E5 | ~~The exact write layouts for each v1 setter, checked on the Maya X~~ **Done 2026-12-12 with M1** (profile 3 written and restored). See PROTOCOL.md §2.3, §7, §10.3, §11. | Write each one, read it back, and compare with the web app's view | Done |
 
 ## 12. Visual design
 
@@ -313,6 +313,18 @@ These apply to both directions:
 
 - **[decided] Version pinning:** gpui and gpui-kit are pinned to exact versions and upgraded on purpose. gpui-kit is wrapped in our own thin component layer (`lamzu-app/src/ui/`) so that an upgrade only touches one place.
 
+### 14.1 Known issues / follow-ups (from the E3/E4 spikes)
+
+- **Tray menu theme:** the tray context menu is a light classic Win32 menu even in dark mode. Needs dark menu support (investigate muda / uxtheme `SetPreferredAppMode`, or an owner-drawn menu).
+- **No radio items:** muda has no radio menu items; use exclusive check items.
+- **Tray icon:** needs a light-taskbar variant.
+- **Title bar:** the native title bar follows the OS theme, not the app theme when the theme is pinned.
+- **Icons:** bundled Lucide icons are stroke 2; ship our own 1.5-stroke SVGs.
+- **Debounce control:** gpui-kit has no stepper; debounce uses a NumberInput with an "ms" suffix.
+- **Spike vs mockup:** DPI rows show numbers instead of radio dots, swatches are more saturated than the mockup, and 500 Hz is missing from the polling options.
+- **Rust version:** `lamzud` declares rust-version 1.92 (required by `tray-icon`) while the workspace says 1.89; align them.
+- **Dependencies:** gpui-kit adds ~750 crates to Cargo.lock.
+
 ## 15. Milestones
 
 1. **M0 — Core:**
@@ -322,8 +334,9 @@ These apply to both directions:
    - `DeviceState` snapshot
    - capability table
    - E1 and E2
-   - *in progress on `refactor/core-workspace`*
-2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5).
+   - **Done.**
+2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5). **Done 2026-12-12**; hardware findings in PROTOCOL.md.
+   - The E3 and E4 spikes landed as `crates/lamzud` and `crates/lamzu-app` (fake data).
 3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback.
 4. **M3 — Stream Deck:** rewrite the plugin as a thin client.
 5. **M4 — Design:**

@@ -197,6 +197,12 @@ values but not whether data under 0xA0/0xA2/0xA3 was valid, so it does not contr
 app's rule. Treat only 0xA1 as success until per-command status logging (section 15) says
 otherwise.
 
+**Writes (Maya X + 8K dongle, 2026-12-12, profile 3 written and restored) [HW]:**
+- A set reply is a full echo of the request with `[1] = 0xA1`.
+- Occasionally the first 0xA1 reply belongs to the **previous** command (wrong category/opcode
+  echo). Seen as the status sequence A1 (wrong echo), A0, A1, A1, needing a resend. Treat a
+  0xA1 whose echo does not match as stale, and resend.
+
 Other timing [SRC]:
 
 - 100 ms (instead of 15) between send and read for: fw version (non-retry variants), EID,
@@ -243,7 +249,7 @@ response (65 B): 00 A1 00 02 02 01 80 01 40 00 … 00
 
 ```
 request  (65 B): 00 00 00 02 02 01 00 01 01 00 … 00     [8] = 0x01 (1000 Hz)
-response (65 B): 00 A1 00 02 02 01 00 01 01 00 … 00     status 0xA1; echo of request [INF]
+response (65 B): 00 A1 00 02 02 01 00 01 01 00 … 00     status 0xA1; echo of request [HW]
 ```
 
 On status `< 0xA1` re-read without resending; on `> 0xA1` resend (section 2.3).
@@ -324,6 +330,8 @@ FFA0:0001 interface is opened. There is no enable command.
 - 04 06 01 can be sent twice in a row. Treat link events as idempotent.
 - No profile-change event was seen. The Maya X has no profile button, so this is untested.
 - Battery events seem to be sent on reconnect, not on a timer (only one in 150 s).
+- Host writes to an **inactive** profile emit no push events (no `04 08` / `04 07`) [HW].
+  Host writes to the active profile: untested.
 - **Polling may wake the mouse (unconfirmed).** In a read-only probe, commands to target 2 returned
   status 0xA0 (asleep) for about 9 s, then 0xA1. That suggests repeated queries wake the mouse, or the
   owner moved it. See E2 in docs/SPEC.md.
@@ -469,15 +477,19 @@ Working assumption: **3 profiles**. Do not send *set profile* 4 or 5 until a rea
 - Response: valid if `[1] == 0xA1 && [6] == 0x81`. `[7]` profile, **`[8]` = stage count N**
   (stages 1..N are enabled; no bitmask), then stage *i* (0-based): X = u16 BE `[9+4i..10+4i]`,
   Y = u16 BE `[11+4i..12+4i]`. Per-profile.
+- The reply's length byte `[4]` is **2 + 4·N**, not the 0x0A sent. In a full 64-byte capture,
+  slot 6 and beyond are zero [HW].
 
 ### 7.6 Set DPI stage table — cat 0x01, op 0x01 — [SRC `sm.setDPIStageInfo`]
 
 - Request: `[4] = 0x1A` (always, even if N < 6), `[5] = 0x01`, `[6] = 0x01`, `[7]` = profile,
   `[8]` = N, `[9..]` = N × (X_hi X_lo Y_hi Y_lo), rest 0. Per-profile.
 - **`[8]` is the only way to add or remove stages.** No separate count opcode.
+- Shrinking N zeroes the hidden slots on the device; growing N re-exposes zeros. The host must
+  supply values for new stages when growing [HW].
 - Valid N: **1..5** (`DPIMaxStageNum` = 5 for every model; the UI removes "6"). Do not write 6. [SRC/INF]
 - DPI range: **50..DPIMax** (Maya X 30000), step 50 (1 for sensor 4); values floored to the step.
-- With X/Y split off, write Y = X (the app does; the firmware does not [INF]).
+- With X/Y split off, write Y = X (the app does; the firmware does not [HW], see 7.11).
 
 ### 7.7 Get active DPI stage — cat 0x01, op 0x82 — [HW] [SRC `sm.getActiveDPI`]
 
@@ -501,18 +513,23 @@ Read 0x81 → copy `[9 .. 9+4N)` into a 0x01 request → overwrite stage *s* (1-
 3. If growing, fill stages whose X == 0 with 400 / 800 / 1600 / 3200 / 6400 / DPIMax (X = Y).
 4. Write with `[8] = n`.
 
+Step 3 is required: hidden slots read back as zero after a shrink (7.6) [HW].
+
 ### 7.11 X/Y split — cat 0x01, get 0x8D / set 0x0D — [SRC `sm.get/setDPIXYOnOff`, UI `cv`]
 
 - Get: `[4] = 0x02`, `[7]` = profile; `[8] == 1` = split on. Set: `[8] = 0|1`. Per-profile.
 - Side effect (app): rewrites the stage table (Y = X when turning off). Gated by `DPIXYEnable` (1 on Maya X).
+- The firmware does **not** rewrite Y = X when split is turned off; the host must rewrite the
+  stages, as the web app does [HW].
 - Opcode 0x0D collides with cat 0 *reset profile*.
 
-### 7.12 DPI stage colours — cat 0x02, get 0x81 / set 0x01 — [SRC `sm.Get/SetDPIStageColors`]
+### 7.12 DPI stage colours — cat 0x02, get 0x81 / set 0x01 — [HW] [SRC `sm.Get/SetDPIStageColors`]
 
 - `[4] = 0x13`, `[5] = 0x02`, `[7]` = profile; set: `[8..25]` = 6 × (R, G, B); the UI fills N
   triplets, rest 0. Get: triplet *i* at `[8+3i..10+3i]`. Per-profile. Read uses a 30 ms retry delay.
 - Maya X defaults: FF0000, 0000FF, 00FF00, FF00FF, FFFF00, FFFFFF.
-- What the Maya X does with these colours (it has no exposed mouse lighting) is unknown.
+- Read and write both work on the Maya X (written, read back, restored) [HW]. What the mouse does
+  with these colours (it has no exposed mouse lighting) is unknown.
 
 ---
 
@@ -548,7 +565,7 @@ set `[6]` = set-op, `[8]` = value. App waits 200 ms after each set. None changes
 | Motion sync | 0x89 | 0x09 | 0/1 | `sm.get/setMotionSync`, UI `B2` |
 | Angle snap | 0x84 | 0x04 | 0/1 | cat 1. Cat 2 0x84/0x04 is DPI indicator (section 12.8) |
 | Ripple control | 0x8A | 0x0A | 0/1 | `sm.get/setRippleControl` |
-| Angle tune | 0x94 | 0x14 | i8, **−30..+30** | two's complement (0 → 0x00); decode `v ≤ 30 ? v : v − 256`. Written on slider release. Gated by `AngleTuneEnable` (1 on Maya X) |
+| Angle tune | 0x94 | 0x14 | i8, **−30..+30** | two's complement (0 → 0x00); decode `v ≤ 30 ? v : v − 256`. [HW: −10 round-tripped] Written on slider release. Gated by `AngleTuneEnable` (1 on Maya X) |
 
 Other cat-1 sensor commands (not on Maya X per `env-models.json`; see section 12.9): glass mode,
 sensor offset, adaptive DPI.
@@ -576,7 +593,8 @@ sensor offset, adaptive DPI.
 - Read sentinels 0x0000, 0xFF00, 0xFFFF = disabled/unknown.
 - Allowed values (discrete): Maya X **10, 30, 60, 300, 600, 1800 s**. LM20 family / Thorn V2
   (54H20) / Orcus: 60, 300, 600, 900, 1200, 1500 s.
-- Scope: per-profile in the packet; whether firmware treats it as global is [INF], needs HW.
+- Scope: **stored per profile** [HW]: setting profile 3 changed profile 3 and left profile 1
+  unchanged. Open: whether only the active profile's value takes effect.
 
 ---
 
@@ -584,11 +602,11 @@ sensor offset, adaptive DPI.
 
 | # | Trigger | Rule / side effect | Enforced by |
 |---|---|---|---|
-| 1 | Set 20K FPS = 1 | Only allowed when performance = Competition (0x8B = 1); UI control disabled otherwise | app UI |
+| 1 | Set 20K FPS = 1 | Only allowed when performance = Competition (0x8B = 1); UI control disabled otherwise. Whether firmware refuses 20K FPS in High-Speed is untested | app UI; lamzuctl blocks it host-side |
 | 2 | Set performance = High-Speed (0x0B `[8]=0`) | App immediately sends 20K FPS = 0 (0x13 `[8]=0`) | app; **lamzuctl must replicate** |
 | 3 | Event `04 0D 00 xx` | App sends 20K FPS = 0 | app |
 | 4 | Set performance = Competition | Confirmation only; 20K FPS stays off | app UI |
-| 5 | "High-Speed cannot be used with 2K/4K/8K polling" | String exists (`HyperModeTips`) but **no code enforces it**; no polling ↔ mode interlock in 1.0.40. `types.rs` doc claims it — unverified | nobody (HW test needed) |
+| 5 | "High-Speed cannot be used with 2K/4K/8K polling" | String exists (`HyperModeTips`) but **no code enforces it**; no polling ↔ mode interlock in 1.0.40. **[HW]: firmware has no interlock either; 8000 Hz is accepted in High-Speed.** `types.rs` doc claim is wrong | nobody |
 | 6 | Motion sync | No dependency on polling or mode | — |
 | 7 | X/Y split off | Write Y = X for every stage | app |
 | 8 | Change stage count | Clamp active stage to ≤ n first, then rewrite table; grow fills defaults | app |
@@ -770,10 +788,15 @@ Hardware already verified (previous PROTOCOL.md "Verified Commands (Maya X 8K)")
 get profile (cat 0 0x85), get polling rate (cat 1 0x80, 0x40 at 4 kHz), get battery
 (cat 0 0x83, charging before percent), get active DPI stage (cat 1 0x82), get DPI stages
 (cat 1 0x81, length 0x0A accepted), fw version bytes, interface/usage layout, profile 0 while
-asleep. Everything below is still open. Reads first; writes only on a profile you can restore.
+asleep. Verified 2026-12-12 by writing profile 3 and restoring: set echo and stale-reply
+resend (2.3), DPI table length/zeroing (7.5, 7.6), X/Y split (7.11), DPI colours (7.12),
+angle tune sign (9), sleep scope (10.3), High-Speed + 8 kHz (11), inactive-profile write
+events (4). Reads first; writes only on a profile you can restore.
 
 - [ ] **Status byte:** log `[1]` for every command, including repeated reads after a write.
       Is data under 0xA0/0xA2/0xA3 ever valid? Does re-reading without resend turn 0xA0 into 0xA1?
+      (Partly answered: writes reply A1 with a full echo; a stale A1 from the previous command
+      can arrive first, see 2.3.)
 - [ ] **Profile count:** *get polling rate* and *get DPI table* with `[7]` = 4 and 5 (read-only).
       Junk, error status, or real data? Decide 3 vs 5.
 - [ ] **Stage count:** what does `[8]` of the 0x81 reply hold on the Maya X (≤ 5 expected)?
@@ -783,13 +806,16 @@ asleep. Everything below is still open. Reads first; writes only on a profile yo
 - [ ] **Push events:** open FFA0:0001, press the DPI button, switch profile, change polling via a
       button, let the mouse sleep and wake. Confirm layouts; record `[2]` of `04 02`. Do events
       arrive with no prior handle open?
-- [ ] **Sleep scope:** set sleep on profile 2, read profiles 1 and 2.
-- [ ] **High-Speed + 8 kHz:** set 8000 Hz and performance 0, read both back. Any interlock?
+- [x] **Sleep scope:** stored per profile (profile 3 changed, profile 1 unchanged).
+- [ ] **Sleep effect:** does only the active profile's sleep value take effect?
+- [x] **High-Speed + 8 kHz:** no firmware interlock; 8000 Hz accepted in High-Speed.
 - [ ] **20K FPS gate:** with performance 0, write 20K FPS 1 and read back. Does firmware refuse?
+      (lamzuctl blocks it host-side.)
 - [ ] **LOD readback:** read raw codes for 0.7 / 1 / 2 mm.
-- [ ] **Set-command echo:** confirm a set reply echoes the request (worked example in 2.5).
+- [x] **Set-command echo:** a set reply is a full echo with 0xA1 (2.3, 2.5).
 - [ ] **DPI button ID 0x14:** *get button* for ID 0x14 (read-only).
-- [ ] **DPI colours on Maya X:** does 0x81 cat 2 answer, and does writing change anything visible?
+- [x] **DPI colours on Maya X:** read and write work. Visible effect still unknown.
+- [ ] **Events on active-profile writes:** inactive-profile writes emit none; active profile untested.
 - [ ] **Macro size limit** (only once a safe test procedure exists).
 - [ ] **Reset profile indexing** — do not test casually.
 
@@ -828,3 +854,7 @@ asleep. Everything below is still open. Reads first; writes only on a profile yo
 - Firmware-update address is big-endian, not little-endian.
 - "eS enum", flash-offset table and button "Ka" list moved under the VID 0x3554 section; removed
   long-range, 4K-dongle RGB, music and KBC entries (absent in 1.0.40).
+- 2026-12-12 HW (M1 setters, profile 3 written and restored): set replies are full echoes; stale
+  previous-command replies need a resend; DPI table length 2 + 4·N and zeroed hidden slots; firmware
+  does not apply Y = X on split off; DPI colours work; sleep stored per profile; no High-Speed ↔
+  8 kHz interlock; no events for inactive-profile writes; angle tune signed (−10 round-tripped).
