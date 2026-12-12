@@ -87,7 +87,7 @@ lamzuctl get status
 |------|---------|
 | 0 | Success |
 | 1 | Error (no device, invalid argument, HID failure, ...) |
-| 2 | Mouse not responding — asleep, powered off, or out of range. The dongle still answers in this state but reports zeros for every mouse-sourced value, so it is reported separately instead of being shown as "Battery: 0%". |
+| 2 | Mouse not responding — asleep, powered off, or out of range. The dongle still answers in this state, but only with a "not ready" status (0xA0) and no data, so it is reported separately instead of as an error or as "Battery: 0%". |
 
 ### Stream Deck
 
@@ -149,7 +149,7 @@ The plugin logs to `%TEMP%\lamzu-streamdeck.log` (rotated to `.log.old` at 1 MB)
 - The HID protocol was reverse-engineered for interoperability purposes
 - The plugin polls device state every 15 seconds when actions are visible
 - Device communication uses HID feature reports on the control interface
-- A wireless receiver answers requests even when the mouse is asleep, but with all-zero data;
+- A wireless receiver answers requests even when the mouse is asleep, but keeps reporting "not ready" (status 0xA0);
   the library reports this as `lamzu_core::Error::MouseAsleep`
 
 ## Reporting Issues

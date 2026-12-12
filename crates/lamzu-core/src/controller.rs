@@ -1,10 +1,10 @@
 //! Device controller for communicating with Lamzu mice
 
-use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::device::list_devices;
+use crate::device_db::{KnownDevice, lookup_device};
 use crate::error::{Error, Result};
 use crate::lock::DeviceLock;
 use crate::protocol::*;
@@ -23,8 +23,8 @@ pub struct DeviceController<T: Transport = HidTransport> {
     /// Whether to wait between send and receive and between retries.
     /// Disabled only for fixture tests.
     delays: bool,
-    /// Replies accepted through the status compatibility fallback.
-    compat_accepts: Cell<u32>,
+    /// USB vendor/product ID of the device (0 if unknown).
+    usb_ids: (u16, u16),
 }
 
 impl DeviceController<HidTransport> {
@@ -34,7 +34,7 @@ impl DeviceController<HidTransport> {
             transport: None,
             lock: None,
             delays: true,
-            compat_accepts: Cell::new(0),
+            usb_ids: (0, 0),
         })
     }
 
@@ -50,7 +50,9 @@ impl DeviceController<HidTransport> {
 
     /// Connect to a specific device by path
     pub fn connect_path(&mut self, path: &str) -> Result<()> {
-        self.transport = Some(HidTransport::open(path)?);
+        let transport = HidTransport::open(path)?;
+        self.usb_ids = (transport.vendor_id(), transport.product_id());
+        self.transport = Some(transport);
         self.lock = Some(DeviceLock::for_device(path));
         Ok(())
     }
@@ -66,8 +68,25 @@ impl<T: Transport> DeviceController<T> {
             transport: Some(transport),
             lock: None,
             delays: true,
-            compat_accepts: Cell::new(0),
+            usb_ids: (0, 0),
         }
+    }
+
+    /// Tell the controller which USB device the transport talks to (done
+    /// automatically by [`DeviceController::connect_path`]).
+    pub fn with_usb_ids(mut self, vendor_id: u16, product_id: u16) -> Self {
+        self.usb_ids = (vendor_id, product_id);
+        self
+    }
+
+    /// USB vendor and product ID of the device ((0, 0) if unknown).
+    pub fn usb_ids(&self) -> (u16, u16) {
+        self.usb_ids
+    }
+
+    /// The device's entry in the device database, if known.
+    pub fn known_device(&self) -> Option<&'static KnownDevice> {
+        lookup_device(self.usb_ids.0, self.usb_ids.1)
     }
 
     /// The underlying transport, if connected.
@@ -95,24 +114,26 @@ impl<T: Transport> DeviceController<T> {
     /// Send a command and return its complete, matching reply.
     ///
     /// Follows the official web app's retry logic (see the `protocol`
-    /// module): after sending, wait (15 ms, or 100 ms for slow reads) and
-    /// read the reply. A status below 0xA1 means "not ready": read again
-    /// without resending, up to `NOT_READY_REREADS` times. A status above
-    /// 0xA1, or a finished reply to a different command (category or opcode
-    /// echo mismatch, e.g. left over from another process), means: resend.
-    ///
-    /// After `MAX_SENDS` sends, the last reply is still accepted if its
-    /// status is in 0xA0..=0xAF and its echo matches (compatibility with
-    /// earlier behavior, pending hardware verification; counted in
-    /// [`Self::compat_accepts`]). Otherwise fail with
-    /// [`Error::StaleResponse`] rather than parsing an unfinished reply.
+    /// module), adjusted by hardware observation on a Maya X 8K:
+    /// - after sending, wait 15 ms (100 ms for slow reads) and read;
+    /// - status 0xA1 with matching category/opcode echo: done (an awake
+    ///   mouse answers every read command this way on the first read);
+    /// - status below 0xA1: not ready, read again without resending, up to
+    ///   `NOT_READY_REREADS` times at 15 ms (about 450 ms);
+    /// - if a mouse command (device 0x02) is still 0xA0 after that, the
+    ///   mouse is asleep / off / out of range: the dongle answers 0xA0 with
+    ///   the echo intact and a zero payload for as long as it sleeps.
+    ///   Fail with [`Error::MouseAsleep`] right away rather than continuing
+    ///   into the app's ~2.4 s resend loop;
+    /// - status above 0xA1, or a finished reply to a different command
+    ///   (e.g. left over from another process): resend, up to `MAX_SENDS`
+    ///   times, then fail with [`Error::StaleResponse`].
     ///
     /// Set `LAMZU_TRACE=1` to log every command's status bytes to stderr.
     fn send_and_receive(&self, command: &[u8; 64]) -> Result<Response> {
         check_command_allowed(command)?;
         let transport = self.transport.as_ref().ok_or(Error::Disconnected)?;
         let mut trace = Trace::new(command);
-        let mut last = Vec::new();
 
         for _ in 0..MAX_SENDS {
             // Serialize each send + read sequence against other processes:
@@ -136,7 +157,7 @@ impl<T: Transport> DeviceController<T> {
                 let len = transport.get_feature_report(&mut recv_buf)?;
                 let bytes = recv_buf[..len].to_vec();
                 trace.statuses.push(reply_status(&bytes));
-                last.clone_from(&bytes);
+                let asleep = is_mouse_asleep_reply(command, &bytes);
                 match classify_reply(command, bytes) {
                     Reply::Ready(response) => {
                         trace.finish("ready");
@@ -146,16 +167,15 @@ impl<T: Transport> DeviceController<T> {
                         rereads += 1;
                         self.sleep(REREAD_INTERVAL);
                     }
+                    Reply::NotReady if asleep => {
+                        trace.finish("mouse asleep");
+                        return Err(Error::MouseAsleep);
+                    }
                     Reply::NotReady | Reply::Resend => break,
                 }
             }
         }
 
-        if let Some(response) = compat_response(command, &last) {
-            self.compat_accepts.set(self.compat_accepts.get() + 1);
-            trace.finish("accepted (compat: status != 0xA1, echo matches)");
-            return Ok(response);
-        }
         trace.finish("stale");
         Err(Error::StaleResponse {
             expected_category: command_category(command),
@@ -163,63 +183,21 @@ impl<T: Transport> DeviceController<T> {
         })
     }
 
-    /// How many replies were accepted through the 0xA0..=0xAF compatibility
-    /// fallback (see [`Self::send_and_receive`]). Non-zero values are worth
-    /// reporting: they show which status bytes the hardware really uses.
-    pub fn compat_accepts(&self) -> u32 {
-        self.compat_accepts.get()
-    }
-
-    /// Send a read command and return its validated response, detecting a
-    /// sleeping mouse.
-    ///
-    /// While the mouse is asleep, powered off or out of range, the dongle
-    /// still answers mouse queries with a valid header but all-zero data. An
-    /// awake mouse never answers that way for the queries we use (profile
-    /// and per-profile queries echo a non-zero profile ID, firmware and
-    /// battery are never all zero), so an all-zero answer is either a sleeping
-    /// mouse or a short transient after a write. Tell the two apart with the
-    /// profile probe ([`Self::get_profile`]): if the mouse is asleep, fail
-    /// with [`Error::MouseAsleep`]; otherwise read once more.
-    ///
-    /// Dongle queries (device ID 0x00) and writes are passed through.
-    fn query(&self, command: &[u8; 64]) -> Result<Response> {
-        let response = self.send_and_receive(command)?;
-        let is_mouse_read =
-            command_device(command) == DEVICE_ID_MOUSE && command_opcode(command) & 0x80 != 0;
-        if !is_mouse_read || !response.has_zero_data() {
-            return Ok(response);
-        }
-        self.get_profile()?;
-        self.send_and_receive(command)
-    }
-
     // ========================================================================
     // High-level read commands
     // ========================================================================
 
-    /// Get the active profile (1-based), verifying that the mouse itself is
-    /// answering.
+    /// Get the active profile (1-based).
     ///
-    /// The dongle acknowledges commands even when the mouse is asleep or out
-    /// of range, reporting profile 0 — a value an awake mouse never returns
-    /// (profiles are 1-based). Profile 0 can also be a short transient while
-    /// the device settles after a write (possibly from another process), so
-    /// a zero reading is re-checked a few times before failing with
-    /// [`Error::MouseAsleep`].
+    /// Fails with [`Error::MouseAsleep`] when the mouse does not answer
+    /// (like every other mouse query, see [`Self::send_and_receive`]).
     pub fn get_profile(&self) -> Result<u8> {
-        const ATTEMPTS: u32 = 3;
         let cmd = build_command(DEVICE_ID_MOUSE, 0x01, CATEGORY_GENERAL, OP_GET_PROFILE, &[]);
-        for attempt in 1..=ATTEMPTS {
-            let profile = self.send_and_receive(&cmd)?.data(DATA_PROFILE)?;
-            if profile != 0 {
-                return Ok(profile);
-            }
-            if attempt < ATTEMPTS {
-                self.sleep_ms(100);
-            }
+        match self.send_and_receive(&cmd)?.data(DATA_PROFILE)? {
+            // Profiles are 1-based; 0 is never a valid answer.
+            0 => Err(Error::MouseAsleep),
+            profile => Ok(profile),
         }
-        Err(Error::MouseAsleep)
     }
 
     /// Alias for [`Self::get_profile`].
@@ -239,7 +217,7 @@ impl<T: Transport> DeviceController<T> {
     /// Get battery status (percentage and charging state)
     pub fn get_battery(&self) -> Result<BatteryStatus> {
         let cmd = build_command(DEVICE_ID_MOUSE, 0x02, CATEGORY_GENERAL, OP_GET_BATTERY, &[]);
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(BatteryStatus {
             percentage: response.data(DATA_BATTERY_PERCENT)?,
@@ -256,7 +234,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_POLLING_RATE,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         let raw = response.data(DATA_PROFILE_VALUE)?;
         Ok(polling_rate_to_hz(raw))
@@ -271,7 +249,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ACTIVE_DPI,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         response.data(DATA_PROFILE_VALUE)
     }
@@ -287,7 +265,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_DPI_STAGES,
             &[profile_id, stage_count],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         // Data: profile echo, stage count, then X_hi, X_lo, Y_hi, Y_lo per stage.
         let num_stages = usize::from(response.data(DATA_DPI_STAGE_COUNT)?);
@@ -318,7 +296,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_DPI_COLORS,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         // Data: profile echo, then R, G, B per stage.
         let colors = response
@@ -401,7 +379,7 @@ impl<T: Transport> DeviceController<T> {
         cmd[3] = 0x10; // payload length = 16
         cmd[5] = OP_GET_FIRMWARE_VERSION;
 
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         // Data: major, minor, patch, build. A Maya X 8K mouse answers
         // 00 00 00 12 00 1c: firmware 0.0.0.18 (the official app ships
@@ -425,7 +403,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_SLEEP_TIME,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
         let raw = u16::from_be_bytes([
             response.data(DATA_SLEEP_TIME)?,
             response.data(DATA_SLEEP_TIME + 1)?,
@@ -443,7 +421,7 @@ impl<T: Transport> DeviceController<T> {
         cmd[5] = OP_GET_DEBOUNCE;
         cmd[6] = profile_id;
 
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         response.data(DATA_PROFILE_VALUE)
     }
@@ -461,7 +439,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_LOD,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(crate::rules::decode_lod(response.data(DATA_PROFILE_VALUE)?))
     }
@@ -477,7 +455,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_MOTION_SYNC,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -493,7 +471,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ANGLE_SNAP,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -509,7 +487,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ANGLE_TUNE,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         // Value is stored as unsigned but represents signed
         Ok(response.data(DATA_PROFILE_VALUE)? as i8)
@@ -528,7 +506,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_TRACKING_MODE,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -544,7 +522,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_RIPPLE_CONTROL,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -560,7 +538,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_HYPER_MODE,
             &[profile_id],
         );
-        let response = self.query(&cmd)?;
+        let response = self.send_and_receive(&cmd)?;
 
         Ok(if response.data(DATA_PROFILE_VALUE)? == 1 {
             PerformanceMode::Competition
@@ -609,8 +587,6 @@ impl<T: Transport> DeviceController<T> {
         cmd[5] = OP_SET_PROFILE;
         cmd[6] = profile_id;
 
-        // The dongle would acknowledge the write even if the mouse is asleep.
-        self.get_profile()?;
         self.send_and_receive(&cmd)?;
 
         // A profile switch takes a moment to apply. Returning immediately lets
@@ -640,8 +616,6 @@ impl<T: Transport> DeviceController<T> {
             &[profile_id, stage],
         );
 
-        // The dongle would acknowledge the write even if the mouse is asleep.
-        self.get_profile()?;
         self.send_and_receive(&cmd)?;
 
         Ok(())

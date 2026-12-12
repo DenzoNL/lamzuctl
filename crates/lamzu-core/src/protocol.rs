@@ -45,15 +45,12 @@
 //!   report again *without* resending, up to [`NOT_READY_REREADS`] times.
 //! - above `0xA1`: rejected/busy; resend the command.
 //!
-//! Compatibility fallback: an older hardware note says the Maya X 8K
-//! "returns markers like 0xA0, 0xA1, 0xA2, 0xA3 depending on the command",
-//! and earlier versions of this crate accepted 0xA0..=0xAF. Until that is
-//! checked on hardware, a reply whose status is in 0xA0..=0xAF and whose
-//! category and opcode echo match is still accepted once all retries are
-//! exhausted (see [`compat_response`]).
-//! TODO: confirm which status bytes really occur (PROTOCOL.md §15 hardware
-//! checklist; run read-only CLI commands with `LAMZU_TRACE=1`) and drop the
-//! fallback if only 0xA1 is ever final.
+//! Hardware (Maya X + 8K dongle): an awake mouse answers every read with
+//! 0xA1 on the first read after 15 ms. While the mouse sleeps, the dongle
+//! answers mouse commands with 0xA0, the echo intact and a zero payload, for
+//! as long as it sleeps; dongle commands (device 0x00 / 0x01) still get
+//! 0xA1. A mouse command stuck at 0xA0 is therefore reported as
+//! [`Error::MouseAsleep`] (see [`is_mouse_asleep_reply`]).
 //!
 //! The web app's "hidIndex = 1" case (everything one byte to the left) is a
 //! WebHID artifact on platforms that strip the report ID. hidapi always keeps
@@ -128,9 +125,6 @@ pub(crate) const NOT_READY_REREADS: u32 = 30;
 
 /// Wait between re-reads of a not-ready reply (the web app's `commonDelay`).
 pub(crate) const REREAD_INTERVAL: Duration = Duration::from_millis(15);
-
-/// Status bytes accepted by the compatibility fallback.
-const STATUS_COMPAT: std::ops::RangeInclusive<u8> = 0xA0..=0xAF;
 
 /// How many times to send a command before giving up.
 pub(crate) const MAX_SENDS: u32 = 5;
@@ -272,15 +266,16 @@ fn echo_matches(command: &[u8; 64], bytes: &[u8]) -> bool {
         && bytes.get(LAYOUT.opcode) == Some(&command_opcode(command))
 }
 
-/// Compatibility fallback for the last reply after all retries: accept a
-/// status in 0xA0..=0xAF if the category and opcode echo match.
-pub(crate) fn compat_response(command: &[u8; 64], bytes: &[u8]) -> Option<Response> {
-    (STATUS_COMPAT.contains(&reply_status(bytes)) && echo_matches(command, bytes)).then(|| {
-        Response {
-            bytes: bytes.to_vec(),
-            opcode: command_opcode(command),
-        }
-    })
+/// Status byte the dongle keeps answering for a sleeping mouse.
+pub(crate) const STATUS_NOT_READY: u8 = 0xA0;
+
+/// True for the dongle's "mouse asleep" reply to a mouse command: status
+/// 0xA0 with the category/opcode echo intact. Only conclusive once it
+/// persists over all re-reads.
+pub(crate) fn is_mouse_asleep_reply(command: &[u8; 64], bytes: &[u8]) -> bool {
+    command_device(command) == DEVICE_ID_MOUSE
+        && reply_status(bytes) == STATUS_NOT_READY
+        && echo_matches(command, bytes)
 }
 
 /// Classify a reply read back after sending `command`.
@@ -330,12 +325,6 @@ impl Response {
     /// Data from `index` (relative to the data start) to the end.
     pub(crate) fn data_from(&self, index: usize) -> &[u8] {
         self.bytes.get(LAYOUT.data + index..).unwrap_or_default()
-    }
-
-    /// True when every data byte is zero: what the dongle answers for a
-    /// sleeping mouse.
-    pub(crate) fn has_zero_data(&self) -> bool {
-        self.data_from(0).iter().all(|&b| b == 0)
     }
 }
 
@@ -423,16 +412,20 @@ mod tests {
     }
 
     #[test]
-    fn compat_fallback() {
-        // 0xA0 / 0xA2 / 0xAF with a matching echo: accepted as a last resort.
-        for status in [0xA0, 0xA2, 0xAF] {
-            assert!(compat_response(&lod_cmd(), &reply(status, 0x01, 0x88)).is_some());
-        }
-        // Echo mismatch or a status outside 0xA0..=0xAF: never.
-        assert!(compat_response(&lod_cmd(), &reply(0xA2, 0x00, 0x88)).is_none());
-        assert!(compat_response(&lod_cmd(), &reply(0xA2, 0x01, 0x80)).is_none());
-        assert!(compat_response(&lod_cmd(), &reply(0xB0, 0x01, 0x88)).is_none());
-        assert!(compat_response(&lod_cmd(), &reply(0x00, 0x01, 0x88)).is_none());
+    fn asleep_reply() {
+        assert!(is_mouse_asleep_reply(&lod_cmd(), &reply(0xA0, 0x01, 0x88)));
+        assert!(!is_mouse_asleep_reply(&lod_cmd(), &reply(0x00, 0x01, 0x88)));
+        assert!(!is_mouse_asleep_reply(&lod_cmd(), &reply(0xA0, 0x00, 0x88)));
+        let dongle_fw = build_command(
+            DEVICE_ID_DONGLE,
+            0x10,
+            CATEGORY_GENERAL,
+            OP_GET_FIRMWARE_VERSION,
+            &[],
+        );
+        let mut r = reply(0xA0, 0x00, 0x81);
+        r[3] = DEVICE_ID_DONGLE;
+        assert!(!is_mouse_asleep_reply(&dongle_fw, &r));
     }
 
     #[test]

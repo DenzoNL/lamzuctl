@@ -107,7 +107,7 @@ impl std::fmt::Display for FirmwareVersion {
 }
 
 /// Sensor settings that can be queried from the device
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SensorSettings {
     /// Motion sync enabled (synchronizes sensor polling with USB polling)

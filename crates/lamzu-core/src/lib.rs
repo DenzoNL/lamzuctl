@@ -11,6 +11,7 @@ mod events;
 mod lock;
 mod protocol;
 pub mod rules;
+mod state;
 mod transport;
 mod types;
 
@@ -23,5 +24,6 @@ pub use device::{
 pub use device_db::*;
 pub use error::{Error, Result};
 pub use events::{DeviceEvent, EVENT_REPORT_ID};
+pub use state::{DeviceState, ProfileState};
 pub use transport::{HidTransport, Transport};
 pub use types::*;
