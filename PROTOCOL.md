@@ -182,6 +182,14 @@ give up (the app returns the last buffer anyway)
 | < 0xA1 (0xA0, 0x00, …) | not ready / busy: re-read the feature report **without** resending. [SRC logic, meaning INF] |
 | > 0xA1 (0xA2, 0xA3, …) | rejected / error: resend. Individual values are not distinguished. [SRC logic, meaning INF] |
 
+**Hardware result (Maya X + 8K dongle, 2026-12-12) [HW]:**
+- With the mouse awake, all 23 read commands returned **0xA1 on the first read** after 15 ms.
+  No 0xA2 or 0xA3 was ever seen.
+- With the mouse asleep, target-2 commands return **0xA0 on every re-read**. The category and opcode
+  echoes stay correct, but the payload is all zeros. Target 0 and 1 (the dongle) still answer 0xA1.
+- So **0xA0 persisting for ~450 ms is the "mouse asleep" signal**. The old "success marker with
+  zero data" observation came from accepting 0xA0 as success.
+
 **Conflict (HW vs SRC):** the Maya X 8K was observed to return 0xA0, 0xA1, 0xA2 and 0xA3
 "depending on the command", and `lamzuctl` accepts 0xA0–0xAF plus an opcode echo; the five
 verified reads work with that rule. The app accepts only 0xA1. The HW observation recorded the
@@ -296,8 +304,29 @@ hidapi `read()` on the event handle returns `[0] = 0x04`, `[1]` = event type, `[
 | 0x0D | performance mode changed | `[2]` hyper (1 = Competition), `[3]` 20K FPS | updates UI; if `[2] == 0` the app **writes** 20K FPS off |
 | 0xA5 | Orcus V2 (LM20) only | `[2] == 1 && [3] == 1` → disconnect | as 0x06/0 |
 
-Not handled: report ID 5, other type bytes. Whether firmware sends events with no listener
-open, and which events active-stage-only changes or cable insertion produce, is unknown.
+Not handled: report ID 5, other type bytes.
+
+**Hardware capture (Maya X, 8K dongle 373E:001E, 2026-12-12) [HW]:** events arrive as soon as the
+FFA0:0001 interface is opened. There is no enable command.
+
+```
+04 01 01 06 40 06 40 00 00   DPI button -> stage 1, 1600 x 1600
+04 01 02 0c 80 0c 80 00 00   DPI button -> stage 2, 3200 x 3200
+04 06 01 00 ...              link up (mouse reachable over 2.4 GHz)
+04 a5 37 3e 00 ...           always follows 04 06 01 on the Maya X: [2..3] = VID 0x373E
+04 06 00 00 ...              link down: USB cable plugged in, or auto-sleep
+                             (fired 62 s after last activity with sleep time = 60 s)
+04 03 64 00 ...              battery 100 %, not charging ([2] pct, [3] charging)
+```
+
+- 0xA5 is **not** Orcus-only. On the Maya X it means "link identity" and carries the VID. Treat it as
+  informational. Only the Orcus V2 handler interprets `[2]==1 && [3]==1` as a disconnect.
+- 04 06 01 can be sent twice in a row. Treat link events as idempotent.
+- No profile-change event was seen. The Maya X has no profile button, so this is untested.
+- Battery events seem to be sent on reconnect, not on a timer (only one in 150 s).
+- **Polling may wake the mouse (unconfirmed).** In a read-only probe, commands to target 2 returned
+  status 0xA0 (asleep) for about 9 s, then 0xA1. That suggests repeated queries wake the mouse, or the
+  owner moved it. See E2 in docs/SPEC.md.
 
 Recommendation: be event-driven via a second handle on FFA0:0001, keep a slow poll as
 fallback, and re-read everything on `04 06 01` and `04 02`.
