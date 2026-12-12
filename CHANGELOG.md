@@ -5,7 +5,7 @@ All notable changes to lamzuctl are documented here. The format is based on
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The release
 workflow takes each GitHub release's notes from the section for its version.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-12
 
 The first release with prebuilt Windows binaries. lamzuctl is now a
 background agent with a tray icon, a desktop app, a Stream Deck plugin and a
