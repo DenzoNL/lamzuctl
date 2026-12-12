@@ -381,7 +381,24 @@ These apply to both directions:
    - all §8 states
    - undo
    - keyboard
-7. **M6 — Ship:** packaging, udev rule, autostart, README, and a beta on Windows and Linux.
+7. **M6 — Ship** (runs after M7, so the first release has screenshots and the guide). Decisions from 2026-12-12:
+   - **Bundle.** One Windows installer containing `lamzud`, the app and the `lamzuctl` CLI, which always share a version. The Stream Deck plugin is a separate `.streamDeckPlugin` download on the release, not offered in the installer.
+   - **Naming.**
+     - Product: "lamzuctl", possibly renamed **OpenLamzu** (owner is considering it).
+     - Windows file names are case-insensitive, so the app executable can't be `Lamzuctl.exe` next to `lamzuctl.exe`. With OpenLamzu: `OpenLamzu.exe` (app), `lamzud.exe` (agent), `lamzuctl.exe` (CLI).
+     - Settle the name before the first release, and add a "not affiliated with Lamzu" disclaimer.
+   - **Windows installer.**
+     - Per-user, no admin: `%LOCALAPPDATA%\Programs\<product>\`. This is the path the Stream Deck plugin looks for.
+     - Built with `cargo-packager` (NSIS). The same config later produces the .deb, AppImage and .dmg.
+     - Install steps: Start Menu shortcut, HKCU Run autostart for `lamzud`, start `lamzud` after install, optional "Add CLI to PATH".
+     - Upgrade and uninstall stop the agent through a new `agent.shutdown` IPC method. Uninstall removes the Run key and logs; user data is kept unless the user opts in.
+     - A portable `.zip` alongside the installer.
+   - **Signing.** Unsigned for the first beta; the README explains the SmartScreen warning. SignPath (OSS) or Microsoft Trusted Signing can come later.
+   - **GitHub release.**
+     - A GitHub Actions workflow on `v*` tags builds the Windows installer and zip, the Linux .deb, AppImage and tarball (with `70-lamzu.rules`), and the Stream Deck plugin.
+     - SHA256 checksums and `actions/attest-build-provenance`.
+     - Release notes come from `CHANGELOG.md`.
+     - winget later.
 8. **M7 — Review and docs** (owner request, 2026-12-12):
    - **Footprint audit** of lamzud, the app and the Stream Deck plugin. Measure CPU, memory, threads, wakeups and binary size in three situations: idle, window open, and mouse asleep. Then profile and trim.
    - **README overhaul:** real screenshots of the app, tray and Stream Deck keys; install instructions, including the Linux udev rule; usage.
