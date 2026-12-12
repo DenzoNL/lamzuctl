@@ -31,9 +31,20 @@ if ($Debug) {
     $targetDir = "target/plugin"
 }
 
+if ($env:CARGO_TARGET_DIR) {
+    $targetDir = Join-Path $env:CARGO_TARGET_DIR (Split-Path -Leaf $targetDir)
+}
+
 Write-Host "Running: cargo $($buildArgs -join ' ')" -ForegroundColor Yellow
+# cargo reports progress on stderr. Under Windows PowerShell 5.1 with
+# $ErrorActionPreference = "Stop" (and stderr redirected, as in CI) each of
+# those lines becomes a terminating error, so relax it for the call and
+# judge by the exit code alone.
+$ErrorActionPreference = "Continue"
 cargo @buildArgs
-if ($LASTEXITCODE -ne 0) {
+$cargoExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($cargoExit -ne 0) {
     Write-Host "Build failed!" -ForegroundColor Red
     exit 1
 }
@@ -86,7 +97,22 @@ if (Test-Path $zipName) { Remove-Item $zipName }
 if (Test-Path $packageName) { Remove-Item $packageName }
 
 Write-Host "Creating .streamDeckPlugin package..." -ForegroundColor Yellow
-Compress-Archive -Path $pluginDir -DestinationPath $zipName -Force
+# A zip with the .sdPlugin folder at its root, built entry by entry so the
+# separators are '/' on every PowerShell version (Compress-Archive on 5.1
+# can't be relied on for that).
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$base = (Resolve-Path $pluginDir).Path
+$zip = [System.IO.Compression.ZipFile]::Open((Join-Path $PSScriptRoot $zipName), [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    Get-ChildItem -LiteralPath $base -Recurse -File | ForEach-Object {
+        $entry = "$pluginDir/" + $_.FullName.Substring($base.Length + 1).Replace('\', '/')
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, $_.FullName, $entry, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+} finally {
+    $zip.Dispose()
+}
 Rename-Item $zipName $packageName
 
 Write-Host ""
