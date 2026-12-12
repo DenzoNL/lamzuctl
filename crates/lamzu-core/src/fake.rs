@@ -84,6 +84,8 @@ struct Inner {
     relinking: Option<Relink>,
     /// Whether the last command was sent to the mouse (target 2).
     last_to_mouse: bool,
+    /// Commands received, by (target, category, opcode).
+    sent: HashMap<(u8, u8, u8), usize>,
 }
 
 struct Shared {
@@ -170,6 +172,7 @@ impl FakeMouse {
                     relink_pending: false,
                     relinking: None,
                     last_to_mouse: false,
+                    sent: HashMap::new(),
                 }),
                 event_ready: Condvar::new(),
             }),
@@ -335,6 +338,17 @@ impl FakeMouse {
             .map(|r| inner.relink_a0.saturating_sub(r.started.elapsed()))
     }
 
+    /// Number of commands received for `target`, `category`, `opcode`
+    /// (e.g. `(2, 0, 0x81)`, the mouse firmware read, is sent once per full
+    /// state read).
+    pub fn sent_count(&self, target: u8, category: u8, opcode: u8) -> usize {
+        self.lock()
+            .sent
+            .get(&(target, category, opcode))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Number of write commands the fake has received.
     pub fn write_count(&self) -> usize {
         self.lock().writes
@@ -422,6 +436,7 @@ impl Transport for FakeMouse {
             });
         }
         inner.last_to_mouse = cmd[3] == DEVICE_ID_MOUSE;
+        *inner.sent.entry((cmd[3], cmd[5], cmd[6])).or_default() += 1;
         inner.last_reply = Self::answer(&mut inner, &cmd);
         Ok(())
     }

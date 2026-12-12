@@ -34,6 +34,7 @@ fn fast() -> Timings {
         visible: Duration::from_secs(120),
         asleep_probe: Duration::from_secs(120),
         discovery: Duration::from_millis(100),
+        reread_coalesce: Duration::from_millis(50),
     }
 }
 
@@ -287,4 +288,111 @@ fn visible_subscriber_gets_periodic_snapshots() {
         s.cause == Cause::Poll && s.snapshot.state.as_ref().unwrap().sensor.debounce_ms == 7
     });
     assert_eq!(seen.snapshot.link, Link::Connected);
+}
+
+/// Every `state.changed` that arrives within `quiet` of the previous one.
+fn collect_states(client: &Client, quiet: Duration) -> Vec<StateChanged> {
+    std::iter::from_fn(|| {
+        loop {
+            if let Notification::StateChanged(s) = client.next_notification(quiet)? {
+                return Some(s);
+            }
+        }
+    })
+    .collect()
+}
+
+/// Full state reads so far (each sends one mouse firmware read).
+fn full_reads(mouse: &FakeMouse) -> usize {
+    mouse.sent_count(2, 0x00, 0x81)
+}
+
+#[test]
+fn profile_switch_rides_out_the_relink() {
+    let mouse = FakeMouse::new();
+    // The default fake re-links like the Maya X: 0xA0 for longer than the
+    // ~450 ms "asleep" rule, then two link-up + identity pairs.
+    assert!(lamzu_core::fake::DEFAULT_RELINK_A0 > Duration::from_millis(450));
+    // Profile 2's sensor settings differ from profile 1's.
+    mouse.controller().set_debounce_time(2, 9).unwrap();
+    let (_agent, ep) = start(&mouse);
+    let writer = connect(&ep);
+    let watcher = connect(&ep);
+    watcher.subscribe(&[topic::STATE], false).unwrap();
+    let reads_before = full_reads(&mouse);
+
+    let result = writer.set(None, None, Change::ActiveProfile(2)).unwrap();
+    assert_eq!(result.applied, Some(Change::ActiveProfile(2)));
+    assert_eq!(result.snapshot.link, Link::Connected);
+    let state = result.snapshot.state.unwrap();
+    assert_eq!(state.active_profile, 2);
+    assert_eq!(state.active_dpi_stage, state.profiles[1].active_dpi_stage);
+    assert!(!mouse.is_relinking());
+
+    let seen = collect_states(&watcher, Duration::from_millis(800));
+    assert!(
+        seen.iter().all(|s| s.snapshot.link == Link::Connected),
+        "published a link other than connected: {seen:?}"
+    );
+    // The subscriber gets the switch, then the new profile's sensor
+    // settings from the single re-read.
+    let last = seen.last().expect("no state.changed");
+    let state = last.snapshot.state.as_ref().unwrap();
+    assert_eq!(state.active_profile, 2);
+    assert_eq!(state.sensor.debounce_ms, 9);
+    assert_eq!(state.profiles[1].polling_rate, 4000);
+    assert_eq!(last.cause, Cause::Write);
+    assert_eq!(last.origin_client, Some(writer.hello().client_id));
+    // Four re-read triggers (2x link-up, 2x 0xA5) plus the switch itself:
+    // exactly one full re-read.
+    assert_eq!(full_reads(&mouse) - reads_before, 1);
+    assert_eq!(writer.state(None).unwrap().link, Link::Connected);
+}
+
+#[test]
+fn link_down_during_settling_is_not_asleep() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], false).unwrap();
+
+    client.set(None, None, Change::ActiveProfile(3)).unwrap();
+    // A `04 06 00` while the radio re-links.
+    mouse.emit_raw(&[0x06, 0x00]);
+    let seen = collect_states(&client, Duration::from_millis(800));
+    assert!(
+        seen.iter().all(|s| s.snapshot.link == Link::Connected),
+        "{seen:?}"
+    );
+    assert_eq!(client.state(None).unwrap().link, Link::Connected);
+}
+
+#[test]
+fn real_sleep_during_settling_is_still_reported() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], false).unwrap();
+
+    client.set(None, None, Change::ActiveProfile(2)).unwrap();
+    // The mouse really falls asleep right after the switch: once the settle
+    // window is over, the re-read reports it.
+    mouse.set_asleep(true);
+    wait_state(&client, |s| s.snapshot.link == Link::Asleep);
+}
+
+#[test]
+fn quick_profile_switches_all_apply() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], false).unwrap();
+    for p in [2, 1, 3, 1] {
+        let r = client.set(None, None, Change::ActiveProfile(p)).unwrap();
+        assert_eq!(r.snapshot.state.unwrap().active_profile, p);
+    }
+    let seen = collect_states(&client, Duration::from_millis(800));
+    assert!(seen.iter().all(|s| s.snapshot.link == Link::Connected));
+    let last = seen.last().unwrap().snapshot.state.as_ref().unwrap();
+    assert_eq!(last.active_profile, 1);
 }
