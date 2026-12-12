@@ -154,6 +154,37 @@ Newline-delimited JSON-RPC 2.0. Every message carries the full state it refers t
   - `busy`
 - **Versioning:** `lamzu-ipc` is the single source of truth. The plugin is distributed through Elgato's marketplace, separately from the app, so it must tolerate unknown fields and treat any `proto` mismatch as "Update lamzuctl".
 
+### 5.1 As implemented in M2 (2026-12-12) — supersedes the table above where they differ
+
+`crates/lamzu-ipc` is the source of truth. Differences from the original sketch:
+
+1. **Snapshots instead of bare state.** `state.get`, `set` and `refresh` return `Snapshot {device, link: connected|asleep|disconnected, state?}`. `state.changed` also carries `link`, and its `state` is optional. `state.get` only fails with `asleep` if the mouse hasn't been read once since the agent started; otherwise it returns the last-known state with `link: asleep`.
+2. **`set` returns `SetResult`.** That is the snapshot plus `profile` and the `applied` value, because settings of an inactive profile aren't part of `DeviceState`.
+3. **Errors.** Each error has a numeric JSON-RPC code, with the stable string code in `error.data.code`. Codes added: `not_applied` and `protocol_mismatch`. `blocked` carries `data.reason`.
+4. **Handshake and settings.**
+   - `hello` returns a `client_id`, which `state.changed` echoes as `origin_client`.
+   - `change` is `{"ActiveProfile": n}` or any core `Setting`.
+   - Core settings added beyond the sketch: `DpiStageCount`, `DpiStageValue`, `XySplit`.
+   - **`ResetProfile` is not offered.** Profile reset (cat 0x00, op 0x0D) is on the PROTOCOL.md §13 blocklist. **[open]** §7.2 still lists "Reset profile" for the GUI. Either add an explicit, confirmed core API for it or drop it from v1.
+5. **`devices.list` entries** add `product`, `vendor_id` and `product_id`. `id` is `"vid:pid"`.
+6. **Endpoint security (Windows).**
+   - The pipe is `\.\pipe\lamzuctl-<SID>`, and remote clients are rejected (interprocess =2.4.11).
+   - It has a protected DACL that grants only the current user.
+   - **Known gap:** the server's identity isn't checked, so another process run by the same user could take the pipe name first.
+7. **Environment variables.**
+   - `LAMZU_IPC_ENDPOINT` overrides the endpoint for tests.
+   - `LAMZUCTL_AGENT_ONLY=1` turns off the CLI's direct fallback.
+   - `lamzuctl --direct` forces direct access.
+
+Measured on the Maya X with the 8K dongle:
+- `info` takes 17–38 ms through the agent, versus about 1.1 s directly.
+- lamzud at idle: 0 CPU, about 2 MB private memory, 1.4 MB binary.
+
+Follow-ups:
+- Over a wired connection, the agent reports dongle firmware as 0.0.0.0 (it should hide that field).
+- No OS hotplug notifications yet; discovery polls every 5 s.
+- Linux and macOS IPC and tray code is cfg-gated and has never been compiled.
+
 ## 6. Information architecture
 
 One window. Default size 720×600, minimum 480×520.
@@ -337,7 +368,7 @@ These apply to both directions:
    - **Done.**
 2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5). **Done 2026-12-12**; hardware findings in PROTOCOL.md.
    - The E3 and E4 spikes landed as `crates/lamzud` and `crates/lamzu-app` (fake data).
-3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback.
+3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback. **Done 2026-12-12** (see §5.1).
 4. **M3 — Stream Deck:** rewrite the plugin as a thin client.
 5. **M4 — Design:**
    - pick a direction
