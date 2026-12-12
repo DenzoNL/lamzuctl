@@ -60,15 +60,44 @@ fn extract_interface_number(path: &str) -> Option<u8> {
     None
 }
 
-/// Enumerate all connected Lamzu devices (raw, unfiltered)
-pub(crate) fn list_devices_raw() -> Result<Vec<DeviceInfo>> {
+/// Usage page / usage of the command interface (MI_02): 64-byte feature
+/// report, no report IDs.
+pub const COMMAND_USAGE: (u16, u16) = (0xFFFF, 0x0000);
+
+/// Usage page / usage of the event interface (one collection of MI_01):
+/// input report ID 4 carries push events (see [`crate::DeviceEvent`]).
+pub const EVENT_USAGE: (u16, u16) = (0xFFA0, 0x0001);
+
+/// Bootloader-mode devices (e.g. 373E:B01C mouse, 373E:B01E dongle) must
+/// never be opened by this library.
+fn is_bootloader_pid(pid: u16) -> bool {
+    pid & 0xFF00 == 0xB000
+}
+
+impl DeviceInfo {
+    fn physical_key(&self) -> (u16, u16, String) {
+        (
+            self.vendor_id,
+            self.product_id,
+            self.serial_number.clone().unwrap_or_default(),
+        )
+    }
+
+    fn has_usage(&self, (page, usage): (u16, u16)) -> bool {
+        self.usage_page == page && self.usage == usage
+    }
+}
+
+/// Enumerate all HID interfaces/collections of connected Lamzu devices
+/// (unfiltered, except that bootloader-mode devices are skipped).
+pub fn list_interfaces() -> Result<Vec<DeviceInfo>> {
     let api = new_hid_api()?;
 
     let mut devices = Vec::new();
 
     for device in api.device_list() {
         // Filter for Lamzu devices (check all known vendor IDs)
-        if is_lamzu_vendor(device.vendor_id()) {
+        if is_lamzu_vendor(device.vendor_id()) && !is_bootloader_pid(device.product_id()) {
             let path = device.path().to_string_lossy().to_string();
             devices.push(DeviceInfo {
                 vendor_id: device.vendor_id(),
@@ -91,42 +120,65 @@ pub(crate) fn list_devices_raw() -> Result<Vec<DeviceInfo>> {
     Ok(devices)
 }
 
-/// Enumerate all connected Lamzu devices, deduplicated to show only unique physical devices
+/// Pick one interface per physical device, by preference.
+fn pick_per_device(all: &[DeviceInfo], prefs: &[&dyn Fn(&DeviceInfo) -> bool]) -> Vec<DeviceInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut picked = Vec::new();
+    for pref in prefs {
+        for device in all.iter().filter(|d| pref(d)) {
+            if seen.insert(device.physical_key()) {
+                picked.push(device.clone());
+            }
+        }
+    }
+    picked
+}
+
+/// Enumerate connected Lamzu devices, one entry per physical device.
 ///
-/// Each physical device (identified by serial number) may expose multiple HID interfaces.
-/// This function returns only the control interface (MI_02 / interface 2) which is used
-/// for configuration commands.
+/// Each physical device exposes several HID interfaces; the returned entry
+/// is the command interface: usage page/usage [`COMMAND_USAGE`] where the
+/// platform reports usages, else interface 2 (MI_02), else any interface.
 pub fn list_devices() -> Result<Vec<DeviceInfo>> {
-    let all_devices = list_devices_raw()?;
+    Ok(select_command_interfaces(&list_interfaces()?))
+}
 
-    // Group devices by (vendor_id, product_id, serial_number) to identify unique physical devices
-    let mut seen: std::collections::HashSet<(u16, u16, String)> = std::collections::HashSet::new();
-    let mut unique_devices = Vec::new();
+fn select_command_interfaces(all: &[DeviceInfo]) -> Vec<DeviceInfo> {
+    pick_per_device(
+        all,
+        &[
+            &|d: &DeviceInfo| d.has_usage(COMMAND_USAGE),
+            &|d: &DeviceInfo| d.interface_number == Some(2),
+            &|_: &DeviceInfo| true,
+        ],
+    )
+}
 
-    // First pass: collect the control interface (MI_02) for each unique device
-    for device in &all_devices {
-        let serial = device.serial_number.clone().unwrap_or_default();
-        let key = (device.vendor_id, device.product_id, serial.clone());
+/// Find the event (push notification) interface of the same physical
+/// device as `device` (an entry from [`list_devices`]).
+///
+/// Matches usage page/usage [`EVENT_USAGE`] (Windows, macOS). On Linux,
+/// where each interface is one hidraw node whose usage is that of its first
+/// collection, falls back to interface 1 (MI_01).
+pub fn find_event_interface(device: &DeviceInfo) -> Result<Option<DeviceInfo>> {
+    Ok(select_event_interface(&list_interfaces()?, device))
+}
 
-        // Prefer interface 2 (MI_02) as the control interface
-        if device.interface_number == Some(2) && !seen.contains(&key) {
-            seen.insert(key);
-            unique_devices.push(device.clone());
-        }
-    }
-
-    // Second pass: for any devices without MI_02, fall back to any available interface
-    for device in &all_devices {
-        let serial = device.serial_number.clone().unwrap_or_default();
-        let key = (device.vendor_id, device.product_id, serial);
-
-        if !seen.contains(&key) {
-            seen.insert(key);
-            unique_devices.push(device.clone());
-        }
-    }
-
-    Ok(unique_devices)
+fn select_event_interface(all: &[DeviceInfo], device: &DeviceInfo) -> Option<DeviceInfo> {
+    let key = device.physical_key();
+    let same: Vec<_> = all.iter().filter(|d| d.physical_key() == key).collect();
+    same.iter()
+        .find(|d| d.has_usage(EVENT_USAGE))
+        .or_else(|| {
+            // hidraw reports only the first collection's usage per node, so
+            // the event collection hides behind MI_01's consumer usage.
+            if cfg!(target_os = "linux") {
+                same.iter().find(|d| d.interface_number == Some(1))
+            } else {
+                None
+            }
+        })
+        .map(|d| (*d).clone())
 }
 
 /// Probe a device to check if it responds with valid data
@@ -214,6 +266,69 @@ pub fn select_device<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn iface(pid: u16, serial: &str, interface: u8, usage: (u16, u16)) -> DeviceInfo {
+        DeviceInfo {
+            vendor_id: 0x373E,
+            product_id: pid,
+            product_string: None,
+            manufacturer_string: None,
+            serial_number: Some(serial.into()),
+            path: format!("{pid:04x}-{serial}-{interface}-{:04x}", usage.0),
+            interface_number: Some(interface),
+            usage_page: usage.0,
+            usage: usage.1,
+        }
+    }
+
+    /// The Maya X 8K dongle's collections on Windows (HidP_GetCaps).
+    fn dongle_8k(serial: &str) -> Vec<DeviceInfo> {
+        vec![
+            iface(0x001E, serial, 0, (0x0001, 0x0002)),
+            iface(0x001E, serial, 1, (0x000C, 0x0001)),
+            iface(0x001E, serial, 1, (0x0001, 0x0080)),
+            iface(0x001E, serial, 1, (0x0001, 0x0006)),
+            iface(0x001E, serial, 1, EVENT_USAGE),
+            iface(0x001E, serial, 1, (0xFFFF, 0x0001)),
+            iface(0x001E, serial, 2, COMMAND_USAGE),
+        ]
+    }
+
+    #[test]
+    fn command_and_event_interfaces() {
+        let mut all = dongle_8k("A");
+        all.extend(dongle_8k("B"));
+        let cmds = select_command_interfaces(&all);
+        assert_eq!(cmds.len(), 2);
+        assert!(cmds.iter().all(|d| d.has_usage(COMMAND_USAGE)));
+
+        let events = select_event_interface(&all, &cmds[1]).unwrap();
+        assert!(events.has_usage(EVENT_USAGE));
+        assert_eq!(events.serial_number.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn linux_style_fallbacks() {
+        // hidraw: one node per interface, usage of its first collection.
+        let all = vec![
+            iface(0x001E, "A", 0, (0x0001, 0x0002)),
+            iface(0x001E, "A", 1, (0x000C, 0x0001)),
+            iface(0x001E, "A", 2, COMMAND_USAGE),
+        ];
+        let cmds = select_command_interfaces(&all);
+        assert_eq!(cmds[0].interface_number, Some(2));
+        if cfg!(target_os = "linux") {
+            let ev = select_event_interface(&all, &cmds[0]).unwrap();
+            assert_eq!(ev.interface_number, Some(1));
+        }
+    }
+
+    #[test]
+    fn bootloader_pids() {
+        assert!(is_bootloader_pid(0xB01C));
+        assert!(is_bootloader_pid(0xB01E));
+        assert!(!is_bootloader_pid(0x001E));
+    }
 
     fn dev(pid: u16, name: &str) -> DeviceInfo {
         DeviceInfo {

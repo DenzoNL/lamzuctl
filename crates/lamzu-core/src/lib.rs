@@ -7,6 +7,7 @@ mod controller;
 mod device;
 mod device_db;
 mod error;
+mod events;
 mod lock;
 mod protocol;
 pub mod rules;
@@ -15,8 +16,12 @@ mod types;
 
 // Re-export public API
 pub use controller::DeviceController;
-pub use device::{DeviceInfo, list_devices, select_device};
+pub use device::{
+    COMMAND_USAGE, DeviceInfo, EVENT_USAGE, find_event_interface, list_devices, list_interfaces,
+    select_device,
+};
 pub use device_db::*;
 pub use error::{Error, Result};
+pub use events::{DeviceEvent, EVENT_REPORT_ID};
 pub use transport::{HidTransport, Transport};
 pub use types::*;

@@ -15,7 +15,7 @@ pub const DEFAULT_PROFILE_COUNT: u8 = 3;
 pub const DEFAULT_DPI_STAGE_COUNT: u8 = 6;
 
 /// Battery status information
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BatteryStatus {
     /// Battery percentage (0-100)
@@ -25,7 +25,7 @@ pub struct BatteryStatus {
 }
 
 /// DPI stage configuration
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpiStage {
     /// X-axis DPI value
@@ -87,7 +87,7 @@ impl std::fmt::Display for PerformanceMode {
 }
 
 /// Firmware version information
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FirmwareVersion {
     pub major: u8,
