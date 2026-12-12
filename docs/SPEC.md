@@ -18,7 +18,7 @@ Design principles, in priority order:
 | v1 | Later | Out of scope |
 |---|---|---|
 | Device status: model, connection, battery and charging, firmware, sleeping | Button remapping | Firmware update |
-| 5 onboard profiles: switch, reset, app-side names | Macros | Dongle pairing |
+| Onboard profiles (3 on this family, per web app source): switch, reset, app-side names | Macros | Dongle pairing |
 | DPI stages: count, values, X/Y split, LED colours, active stage | DPI LED and dongle LED effects | Adaptive DPI, Glass Mode, Sensor Offset (not reverse-engineered) |
 | Polling rate, lift-off, debounce | Profile import/export (JSON) | Factory reset (CLI only, behind confirmation) |
 | Motion sync, angle snapping, angle tune, ripple control, High-Speed/Competition mode, 20K FPS | Low-battery notification | |
@@ -37,12 +37,12 @@ Design principles, in priority order:
   - flags: 20K FPS, angle tune, X/Y split, legacy protocol (`IsCompx`)
 - **[decided] Capability rules in the UI:**
   - **Not supported by this model:** the control is hidden.
-  - **Supported, but blocked by another setting:** the control is disabled, with a one-line reason. Examples: High-Speed mode isn't available above 1000 Hz; 20K FPS needs Competition mode.
+  - **Supported, but blocked by another setting:** the control is disabled, with a one-line reason. Example: 20K FPS needs Competition mode (from the web app source). Leaving Competition also turns 20K FPS off, and turning X/Y split off rewrites each stage with Y = X. The app source has no polling-rate rule.
   - **Option lists depend on the connection type.** The 8K options appear only on the 8K dongle, or wired on 54H20/LM20 models.
 - **[decided] Settings are per profile.** Every performance and sensor command in the protocol takes a `profile_id`, so the whole settings pane belongs to one profile.
 - **[open] Profile and stage limits:**
-  - Confirm 5 profiles on every supported model.
-  - Confirm the DPI stage limit: `types.rs` says 6, the web app UI suggests up to 5.
+  - Profiles: the web app source shows 3 on this family (4 on Atlantis-type). Our code assumed 5. Verify on hardware in E5. The UI renders whatever count the capability table gives.
+  - DPI stages: at most 5 (from source). The stage count is part of the 0x01 write.
 
 ## 4. Architecture
 
@@ -162,7 +162,7 @@ One window. Default size 720×600, minimum 480×520.
 ┌──────────────────────────────────────────────────────────────┐
 │ Maya X   ● 8K Dongle   ▮▮▮▯ 72%   fw 1.3.2          [⋯]      │  device header
 ├──────────────────────────────────────────────────────────────┤
-│ Profile  [ 1 | 2 | 3 | 4 | 5 ]   Valorant [pc]  Stored on mouse │  profile bar
+│ Profile  [ 1 | 2 | 3 ]           Valorant [pc]  Stored on mouse │  profile bar
 ├──────────────────────────────────────────────────────────────┤
 │ SENSITIVITY   DPI stages, X/Y split                          │
 │ PERFORMANCE   Polling rate, Lift-off, Debounce               │  settings pane
@@ -238,7 +238,7 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 - **Tooltip:** "Maya X · 72% · Profile 2 · 800 DPI". When asleep: "Maya X · asleep".
 - **Menu:**
   1. Header line: model and battery
-  2. Profile radio group, 1–5, with app-side names
+  2. Profile radio group, 1–N, with app-side names
   3. DPI stage radio group for the active profile
   4. Open lamzuctl…
   5. Start at login ✓
@@ -287,7 +287,7 @@ These apply to both directions:
 
 ## 13. Keyboard and accessibility
 
-- 1–5 select a profile, unless a text field is focused.
+- 1–N select a profile, unless a text field is focused.
 - ↑/↓ move between DPI stages, Enter edits, Esc cancels.
 - Ctrl/Cmd+Z undoes, Shift+Ctrl/Cmd+Z redoes, Ctrl/Cmd+R refreshes, Ctrl/Cmd+, opens settings.
 - Full tab order with visible focus.
