@@ -18,7 +18,7 @@ Design principles, in priority order:
 | v1 | Later | Out of scope |
 |---|---|---|
 | Device status: model, connection, battery and charging, firmware, sleeping | Button remapping | Firmware update |
-| Onboard profiles (3 on this family, per web app source): switch, reset, app-side names | Macros | Dongle pairing |
+| Onboard profiles (3 on the Maya X, verified on hardware): switch, app-side names. Reset is dropped from v1. | Macros | Dongle pairing |
 | DPI stages: count, values, X/Y split, LED colours, active stage | DPI LED and dongle LED effects | Adaptive DPI, Glass Mode, Sensor Offset (not reverse-engineered) |
 | Polling rate, lift-off, debounce | Profile import/export (JSON) | Factory reset (CLI only, behind confirmation) |
 | Motion sync, angle snapping, angle tune, ripple control, High-Speed/Competition mode, 20K FPS | Low-battery notification | |
@@ -190,7 +190,7 @@ Newline-delimited JSON-RPC 2.0. Every message carries the full state it refers t
    - `hello` returns a `client_id`, which `state.changed` echoes as `origin_client`.
    - `change` is `{"ActiveProfile": n}` or any core `Setting`.
    - Core settings added beyond the sketch: `DpiStageCount`, `DpiStageValue`, `XySplit`.
-   - **`ResetProfile` is not offered.** Profile reset (cat 0x00, op 0x0D) is on the PROTOCOL.md §13 blocklist. **[open]** §7.2 still lists "Reset profile" for the GUI. Either add an explicit, confirmed core API for it or drop it from v1.
+   - **`ResetProfile` is not offered.** Profile reset (cat 0x00, op 0x0D) is on the PROTOCOL.md §13 blocklist. **[decided]** Reset profile is dropped from v1 (2026-12-12).
 5. **`devices.list` entries** add `product`, `vendor_id` and `product_id`. `id` is `"vid:pid"`.
 6. **Endpoint security (Windows).**
    - The pipe is `\\.\pipe\lamzuctl-<SID>`, and remote clients are rejected (interprocess =2.4.11).
