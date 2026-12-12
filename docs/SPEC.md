@@ -382,3 +382,11 @@ These apply to both directions:
    - undo
    - keyboard
 7. **M6 — Ship:** packaging, udev rule, autostart, README, and a beta on Windows and Linux.
+8. **M7 — Review and docs** (owner request, 2026-12-12):
+   - **Footprint audit** of lamzud, the app and the Stream Deck plugin. Measure CPU, memory, threads, wakeups and binary size in three situations: idle, window open, and mouse asleep. Then profile and trim.
+   - **README overhaul:** real screenshots of the app, tray and Stream Deck keys; install instructions, including the Linux udev rule; usage.
+   - **"Adding a Lamzu mouse" guide**, for humans and AI agents. It covers:
+     - capturing VID/PID and capabilities
+     - the read-only probe
+     - where the capability table lives
+     - hardware-test rules: snapshot the profile first, write only to a spare profile, restore and diff afterwards
