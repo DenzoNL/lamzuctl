@@ -27,6 +27,26 @@ Design principles, in priority order:
 | Stream Deck plugin as a thin client | | |
 | CLI, works with or without the agent | | |
 
+
+### 2.1 Backlog from the OpenLogi review (2026-12-12)
+
+OpenLogi (https://github.com/AprilNEA/OpenLogi) is a Rust/GPUI configurator for Logitech devices with the same agent + GUI + CLI split as ours. The owner chose to defer all of its extras until after the first release. They're ranked here:
+
+1. **Switching profile per application.**
+   - The agent watches the focused app and sets the active profile (cat 0x00, op 0x05).
+   - A manual change from the tray, Stream Deck or the mouse pauses auto-switching until focus moves.
+   - Focus changes are debounced, because the wear cost of profile writes is unknown.
+   - Rules are saved on the PC only.
+   - Windows and macOS first, then X11. Wayland is labelled as limited.
+2. **CLI `--json` output and stable exit codes,** plus a read-only `lamzuctl diag` / "Copy diagnostics" that feeds the "Report this model" link.
+3. **Low-battery notice,** once per discharge cycle, and an **opt-in update check** with no background polling.
+4. **Optional on-screen DPI/profile indicator,** drawn by the agent from push events and off by default.
+
+Deliberately not doing:
+- **Software button remapping through a virtual keyboard or input hook.** It needs invasive OS permissions and fights onboard profiles.
+- **Battery history graphs.** Battery events only arrive on reconnect, so the curve would be mostly invented.
+- **A host config file as the source of truth for device settings.** The mouse is the truth.
+
 ## 3. Hardware and capabilities
 
 - **Test hardware:** Maya / Maya X and a 4K/8K dongle. Other models are "should work, unverified" until someone reports otherwise.
