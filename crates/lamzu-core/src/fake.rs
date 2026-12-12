@@ -213,6 +213,24 @@ impl FakeMouse {
         self.shared.event_ready.notify_all();
     }
 
+    /// Plug the receiver back in (undoes [`Self::unplug`]; pending events
+    /// are dropped).
+    pub fn replug(&self) {
+        let mut inner = self.lock();
+        inner.unplugged = false;
+        inner.events.clear();
+    }
+
+    /// Whether [`Self::unplug`] is in effect.
+    pub fn is_unplugged(&self) -> bool {
+        self.lock().unplugged
+    }
+
+    /// Whether the mouse is asleep.
+    pub fn is_asleep(&self) -> bool {
+        self.lock().asleep
+    }
+
     /// Number of write commands the fake has received.
     pub fn write_count(&self) -> usize {
         self.lock().writes

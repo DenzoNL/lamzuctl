@@ -1,4 +1,4 @@
-﻿//! Where the agent listens (SPEC Â§4.4), and how to listen and connect.
+//! Where the agent listens (SPEC §4.4), and how to listen and connect.
 //!
 //! | Platform | Endpoint |
 //! |---|---|

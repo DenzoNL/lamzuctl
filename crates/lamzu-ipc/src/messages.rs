@@ -7,7 +7,7 @@
 //! | `state.get` | [`DeviceParams`] | [`Snapshot`] |
 //! | `subscribe` | [`SubscribeParams`] | `null` |
 //! | `visibility` | [`VisibilityParams`] | `null` |
-//! | `set` | [`SetParams`] | [`Snapshot`] after read-back |
+//! | `set` | [`SetParams`] | [`SetResult`] (snapshot after read-back) |
 //! | `refresh` | [`DeviceParams`] | [`Snapshot`] |
 //!
 //! Notifications (agent → client, only after `subscribe`):
@@ -235,6 +235,22 @@ pub struct SetParams {
     pub profile: Option<u8>,
     /// What to change.
     pub change: Change,
+}
+
+/// `set` result: the snapshot after read-back, plus the change as the
+/// device reports it (which also covers settings of inactive profiles,
+/// which the snapshot does not hold).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetResult {
+    /// The snapshot after the write.
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    /// The profile that was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<u8>,
+    /// The value read back from the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<Change>,
 }
 
 /// Why a `state.changed` was sent.

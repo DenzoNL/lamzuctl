@@ -244,13 +244,14 @@ impl Client {
             .map(drop)
     }
 
-    /// `set`: write one change and return the snapshot after read-back.
+    /// `set`: write one change; returns the snapshot after read-back and the
+    /// value the device reports.
     pub fn set(
         &self,
         device: Option<&str>,
         profile: Option<u8>,
         change: Change,
-    ) -> Result<Snapshot, ClientError> {
+    ) -> Result<SetResult, ClientError> {
         let params = SetParams {
             device: device.map(str::to_string),
             profile,

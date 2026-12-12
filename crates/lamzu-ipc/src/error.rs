@@ -143,7 +143,7 @@ pub struct RpcError {
     pub message: String,
     /// Stable code and details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<ErrorData>,
+    pub data: Option<Box<ErrorData>>,
 }
 
 impl RpcError {
@@ -152,11 +152,11 @@ impl RpcError {
         Self {
             code: code.number(),
             message: message.into(),
-            data: Some(ErrorData {
+            data: Some(Box::new(ErrorData {
                 code,
                 reason: None,
                 reverted_value: None,
-            }),
+            })),
         }
     }
 
