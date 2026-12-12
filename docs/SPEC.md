@@ -1,0 +1,319 @@
+# lamzuctl desktop — product & technical spec
+
+Status: **draft v0.1** (2026-12-12). Decisions marked **[decided]** are settled; **[open]** items need an answer or an experiment before the relevant milestone.
+
+## 1. Purpose
+
+A small, fast, native, cross-platform (Windows, Linux, macOS) configurator for Lamzu mice that replaces the official web driver for day-to-day use. It works without a Chromium browser and without a hosted website, and it works on Linux.
+
+Design principles, in priority order:
+
+1. **Honest.** Show only what the device reports. Never invent a value. Say what lives on the mouse and what lives only on this PC. When a control is unavailable, say why.
+2. **Immediate.** A change is written to the mouse as soon as it's made, then confirmed by reading it back. There is no Save button, and undo is always available.
+3. **Quiet.** One window, one accent colour, no decoration that doesn't carry information. Writing a setting is visible but never loud.
+4. **Cooperative.** The GUI, the Stream Deck plugin, the CLI and the tray never fight over the mouse.
+
+## 2. Scope
+
+| v1 | Later | Out of scope |
+|---|---|---|
+| Device status: model, connection, battery and charging, firmware, sleeping | Button remapping | Firmware update |
+| 5 onboard profiles: switch, reset, app-side names | Macros | Dongle pairing |
+| DPI stages: count, values, X/Y split, LED colours, active stage | DPI LED and dongle LED effects | Adaptive DPI, Glass Mode, Sensor Offset (not reverse-engineered) |
+| Polling rate, lift-off, debounce | Profile import/export (JSON) | Factory reset (CLI only, behind confirmation) |
+| Motion sync, angle snapping, angle tune, ripple control, High-Speed/Competition mode, 20K FPS | Low-battery notification | |
+| Sleep time | | |
+| Tray quick actions | | |
+| Stream Deck plugin as a thin client | | |
+| CLI, works with or without the agent | | |
+
+## 3. Hardware and capabilities
+
+- **Test hardware:** Maya / Maya X and a 4K/8K dongle. Other models are "should work, unverified" until someone reports otherwise.
+- **[decided] Per-model capability table.** `lamzu-core` has its own capability table per model (VID/PID). It is derived from the official web app's model config (`lamzu.net/Config/env-models.json`), but the file itself is not vendored. Each entry has:
+  - max DPI
+  - polling-rate options, wired and per dongle type
+  - sleep-time option set: 10 s–30 min on older models, 1/5/10/15/20/25 min on newer ones
+  - flags: 20K FPS, angle tune, X/Y split, legacy protocol (`IsCompx`)
+- **[decided] Capability rules in the UI:**
+  - **Not supported by this model:** the control is hidden.
+  - **Supported, but blocked by another setting:** the control is disabled, with a one-line reason. Examples: High-Speed mode isn't available above 1000 Hz; 20K FPS needs Competition mode.
+  - **Option lists depend on the connection type.** The 8K options appear only on the 8K dongle, or wired on 54H20/LM20 models.
+- **[decided] Settings are per profile.** Every performance and sensor command in the protocol takes a `profile_id`, so the whole settings pane belongs to one profile.
+- **[open] Profile and stage limits:**
+  - Confirm 5 profiles on every supported model.
+  - Confirm the DPI stage limit: `types.rs` says 6, the web app UI suggests up to 5.
+
+## 4. Architecture
+
+### 4.1 Crates [decided]
+
+```
+crates/lamzu-core        protocol, transport trait (hidapi + mock), discovery, capability table,
+                         DeviceState snapshot, typed errors, cross-process file lock
+crates/lamzu-ipc         message types (serde) + blocking/async client; versioned
+crates/lamzud            background agent: owns the device, tray icon, IPC server
+crates/lamzu-app         gpui + gpui-kit GUI; IPC client only
+crates/lamzu-streamdeck  Stream Deck plugin; IPC client only
+crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-core
+```
+
+### 4.2 The agent (`lamzud`) [decided]
+
+- A per-user background process, started at login. It is **not** a system service and needs no admin rights.
+- It is the only process that talks to the mouse under normal use.
+- It owns:
+  - **The device worker:** one thread that holds the HID handle and serialises every transaction.
+  - **The poll scheduler.**
+  - **The tray icon.** It uses `tray-icon`; on Linux it uses the KSNI backend.
+  - **The IPC server.**
+- It has no GPU context, and idle memory should be a few MB.
+- The GUI is a separate process, opened from the tray or the launcher. Closing it quits it completely; the agent stays.
+- If the GUI starts and the agent isn't running, the GUI starts it.
+- The cross-process file lock stays as a safety net for the CLI's direct mode, and for anything else that might touch the device.
+
+**Why it's separate from the GUI:**
+- No resident GPU renderer.
+- The tray doesn't depend on gpui's event loop, which has no tray support.
+- The GUI can crash or upgrade without the Stream Deck losing state.
+
+### 4.3 Polling budget [decided, tunable]
+
+| Situation | Device reads |
+|---|---|
+| A client is subscribed and visible (GUI focused, Stream Deck key visible) | Full snapshot every 10 s |
+| Only tray or background subscribers | Battery and active profile every 120 s |
+| After any write | Read back just the affected setting, plus active profile and DPI stage |
+| Mouse asleep (dongle answers, mouse doesn't) | Probe every 30 s; don't poll anything else |
+| No device | Re-enumerate on OS hotplug notification where available, otherwise every 5 s |
+
+- Enumeration is cached, and devices are re-enumerated only on error or hotplug.
+- If experiment E1 (§11) shows the mouse sends change events, polling drops to a battery read every 120 s, plus re-reads triggered by events.
+
+### 4.4 Transport [decided]
+
+- **Windows:** a named pipe, `\\.\pipe\lamzuctl-<user-SID>`. It rejects remote clients and has a DACL restricted to the current user.
+- **Linux:** `$XDG_RUNTIME_DIR/lamzuctl.sock`.
+- **macOS:** `~/Library/Caches/lamzuctl/lamzuctl.sock`.
+- Unix sockets use mode 0600. All platforms go through the `interprocess` crate.
+- Single-instance enforcement for the agent: a lock file held for the process lifetime. A stale socket file is never treated as proof that the agent is alive.
+
+## 5. IPC protocol v1
+
+Newline-delimited JSON-RPC 2.0. Every message carries the full state it refers to, so clients never need to ask the device anything.
+
+| Method / notification | Direction | Payload |
+|---|---|---|
+| `hello` | C→S | `{proto: 1, client: "app"\|"streamdeck"\|"cli", version}` → `{proto, agent_version}`. On a major mismatch the agent answers with an error and the client shows "Update lamzuctl". |
+| `devices.list` | C→S | → `[DeviceInfo{id, model, connection, capabilities}]` |
+| `state.get` | C→S | `{device?}` → `DeviceState` |
+| `subscribe` | C→S | `{topics: ["state","devices"], visible: bool}`. The `visible` flag feeds the poll scheduler. |
+| `visibility` | C→S | `{visible: bool}` |
+| `set` | C→S | `{device?, profile?, change: Setting}` → `DeviceState` (after read-back) or error `{code, message, reverted_value}` |
+| `refresh` | C→S | `{device?}` forces a full re-read. |
+| `state.changed` | S→C | `{device, state: DeviceState, cause: "poll"\|"write"\|"event", origin_client?}` |
+| `devices.changed` | S→C | `{devices}` |
+
+- **Typed `Setting` enum:**
+  - `ActiveProfile(u8)`
+  - `ActiveDpiStage(u8)`
+  - `DpiStages(Vec<DpiStage>)`
+  - `DpiColor{stage, rgb}`
+  - `PollingRate(Hz)`
+  - `LiftOff(Lod)`
+  - `Debounce(ms)`
+  - `MotionSync(bool)`
+  - `AngleSnap(bool)`
+  - `AngleTune(i8)`
+  - `Ripple(bool)`
+  - `PerformanceMode(HighSpeed|Competition)`
+  - `Fps20k(bool)`
+  - `SleepTime(secs)`
+  - `ResetProfile`
+- **Error codes:**
+  - `not_found`
+  - `asleep`
+  - `disconnected`
+  - `unsupported`
+  - `blocked{reason}`
+  - `invalid_argument`
+  - `device_error`
+  - `stale_response`
+  - `busy`
+- **Versioning:** `lamzu-ipc` is the single source of truth. The plugin is distributed through Elgato's marketplace, separately from the app, so it must tolerate unknown fields and treat any `proto` mismatch as "Update lamzuctl".
+
+## 6. Information architecture
+
+One window. Default size 720×600, minimum 480×520.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Maya X   ● 8K Dongle   ▮▮▮▯ 72%   fw 1.3.2          [⋯]      │  device header
+├──────────────────────────────────────────────────────────────┤
+│ Profile  [ 1 | 2 | 3 | 4 | 5 ]   Valorant [pc]  Stored on mouse │  profile bar
+├──────────────────────────────────────────────────────────────┤
+│ SENSITIVITY   DPI stages, X/Y split                          │
+│ PERFORMANCE   Polling rate, Lift-off, Debounce               │  settings pane
+│ SENSOR        Motion sync, Angle snap, Angle tune, Ripple,   │  (one scroll column,
+│               Performance mode, 20K FPS                      │   ~560 px wide)
+│ POWER         Sleep after                                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- **[decided] The profile bar is the mouse's active profile.** Selecting profile 3 makes profile 3 active on the mouse and shows its settings. We don't offer "view or edit an inactive profile". It would split one concept into two, and you couldn't feel what you're editing. Revisit if users ask.
+- **Profile names, and anything else that exists only in the app**, are marked with a laptop glyph. The tooltip reads "Saved on this PC only".
+- The `⋯` menu holds:
+  - Reset this profile…
+  - Refresh
+  - Settings: theme, start at login, tray behaviour
+  - About
+
+There is no left sidebar in v1. There are four sections and one profile dimension, and a sidebar would only add navigation without adding information. When buttons, macros and lighting arrive, the settings pane gains a section tab strip (Performance · Buttons · Lighting) under the profile bar.
+
+### 6.1 Controls per setting
+
+| Setting | Control | Notes |
+|---|---|---|
+| DPI stages | Vertical list of stage rows: LED swatch, value + "DPI", active marker. Click a row to make it active; double-click, Enter or the pencil to edit the value inline. `+ Add stage`, remove on hover. | Typed numeric input, step 50 (the model's step), clamped to max DPI. With X/Y split on, each row shows X and Y fields. Arrow keys ±50, Shift ±100. |
+| DPI LED colour | Swatch opens a colour popover: preset LED colours plus a hex field. | |
+| Polling rate | Segmented control when there are ≤5 options, otherwise a select. | Helper text: "Higher rates use more CPU and battery." |
+| Lift-off | Segmented: 0.7 mm / 1 mm / 2 mm. | |
+| Debounce | Stepper in ms. | |
+| Toggles | Switch. | Each has one muted line of helper text explaining the trade-off, e.g. "Motion sync aligns sensor reads with polling; adds ~0.5 ms delay." |
+| Angle tune | Stepper in degrees, signed. | |
+| Performance mode | Segmented: High-Speed / Competition. | Disabled options carry their reason. |
+| Sleep after | Select of the model's option set. | |
+
+## 7. Interaction rules
+
+### 7.1 Writing settings [decided]
+
+1. **The UI updates optimistically.**
+2. **Numeric inputs commit on Enter or blur.** Steppers and arrow keys are debounced (~250 ms).
+3. **A row has four states:**
+   - **idle**
+   - **writing:** a 12 px spinner beside the value, shown only if the write takes longer than 150 ms
+   - **confirmed:** a check that fades out after 1.2 s
+   - **failed:** the value reverts, and an inline one-line reason appears under the row until the next interaction
+4. **A setting counts as confirmed only after the agent reads it back.** A value the device clamps or rejects is shown as the device's value, with a note.
+5. **Undo:**
+   - Ctrl/Cmd+Z undoes the last confirmed write, and Shift+Ctrl/Cmd+Z redoes it.
+   - The stack lasts for the session and covers the current device.
+   - An undo is itself a write, with the same feedback.
+6. **External changes** (a mouse button, the Stream Deck, the CLI) update the UI in place with a brief highlight on the changed row. They are not added to the undo stack.
+
+### 7.2 Destructive actions
+
+- **Reset profile:** a confirmation popover, then a toast offering "Undo". The toast is backed by a snapshot taken just before the reset.
+- **Factory reset:** not in the GUI.
+
+## 8. States [decided]
+
+| State | Header | Settings pane |
+|---|---|---|
+| Connected | Model, connection, battery, firmware | Live |
+| Writing | — | Per-row feedback (§7.1) |
+| Mouse asleep: dongle present, mouse silent | "Asleep" instead of battery | Last-known values dimmed and read-only. Banner: "Mouse is asleep. Move it to wake it." |
+| Disconnected after having been seen | "Disconnected" | Same as asleep, with "Reconnect the mouse or its receiver." |
+| No device ever seen | — | Empty state: mouse outline, "No Lamzu mouse or receiver found", Retry, and on Linux a link to the udev setup |
+| Agent not reachable | — | Full-window: "Starting lamzuctl agent…". If it fails after 3 s: error and Retry. |
+| Unknown model | Model shown as "Lamzu device (PID 0x…)" | Only the conservative common capability set. Link: "Report this model". |
+| Linux permission denied | — | Explains the udev rule and gives the one-line install command |
+| Protocol mismatch | — | "This version of lamzuctl doesn't match the running agent. Restart lamzuctl." |
+
+## 9. Tray (owned by `lamzud`)
+
+- **Tooltip:** "Maya X · 72% · Profile 2 · 800 DPI". When asleep: "Maya X · asleep".
+- **Menu:**
+  1. Header line: model and battery
+  2. Profile radio group, 1–5, with app-side names
+  3. DPI stage radio group for the active profile
+  4. Open lamzuctl…
+  5. Start at login ✓
+  6. Quit
+- **Icon:** monochrome, using the platform's template-image convention. At ≤15% battery it shows a low-battery variant and sends one notification per discharge cycle.
+
+## 10. Stream Deck plugin (thin client)
+
+- **The plugin is a Rust IPC client only, with no HID access.** It subscribes to `state` and renders keys from `state.changed`. Keys send `set` and never poll.
+- **Actions:**
+  - Profile: set a profile, or cycle
+  - DPI: set a stage, cycle, or step up/down
+  - Status: battery and DPI display
+- **Agent not running:** key title "lamzuctl" with the alert overlay. Pressing it tries to start the agent from its installed location; if the agent isn't installed, it opens the download page.
+- **Version mismatch:** the key shows "Update lamzuctl".
+
+## 11. Experiments before building [open]
+
+| # | Question | How | Owner |
+|---|---|---|---|
+| E1 | Does the mouse send input reports (ID 4) when DPI, profile, charging or sleep state changes? | `cargo run -p lamzu-core --example listen`, then press the DPI button, switch profile, plug in the charger, and wait for sleep | Dennis, on hardware |
+| E2 | Does polling every 10 s delay the mouse's auto-sleep or measurably drain the battery? | Set sleep to 1 min, poll every 10 s, and time when it falls asleep. Compare with no polling. | Dennis |
+| E3 | Can `tray-icon` (KSNI on Linux) and gpui coexist, and can a plain agent show a tray icon on all 3 OSes? | A throwaway spike in `lamzud` | Claude |
+| E4 | Does gpui-kit's current release run on Wayland + NVIDIA and on Windows with DX11? Measure binary size and cold start. | A hello-window spike | Claude, plus a run on your Windows and Linux machines |
+| E5 | The exact write layouts for each v1 setter, checked on the Maya X | Write each one, read it back, and compare with the web app's view | Claude writes it; Dennis runs it |
+
+## 12. Visual design
+
+The direction is pending a choice between **A "Quiet instrument"** and **B "Spec sheet"**. The HTML mockups are in progress.
+
+These apply to both directions:
+- Tokens live in one Rust module (`theme.rs`) and are mapped onto a custom gpui-kit theme.
+- Spacing uses a 4 px scale, with about 4 type sizes, tabular numerals for every value, and units on every value.
+- One icon family.
+- **Anti-vibecode checklist:**
+  - no gradients or glows
+  - no box around every setting
+  - no emoji
+  - no fake data
+  - every state designed
+  - disabled controls explain why
+  - visible focus rings
+  - specific copy instead of hype
+  - motion only to confirm a change
+- **Component gallery:** a hidden window (`--gallery`) that renders every component in every state. It's built before the screens and kept in sync.
+
+## 13. Keyboard and accessibility
+
+- 1–5 select a profile, unless a text field is focused.
+- ↑/↓ move between DPI stages, Enter edits, Esc cancels.
+- Ctrl/Cmd+Z undoes, Shift+Ctrl/Cmd+Z redoes, Ctrl/Cmd+R refreshes, Ctrl/Cmd+, opens settings.
+- Full tab order with visible focus.
+- Controls have AccessKit roles and names. Test with NVDA, Orca and VoiceOver before 1.0.
+- Respect the OS reduced-motion setting and its light/dark preference by default.
+
+## 14. Platforms and packaging
+
+| OS | Package | Autostart | Notes |
+|---|---|---|---|
+| Windows 10/11 | MSI via `cargo-packager`, then winget | HKCU Run key | Needs DX11 |
+| Linux | .deb, AppImage, later Flatpak | `systemd --user` unit or XDG autostart | Ship `70-lamzu.rules` (hidraw `TAG+="uaccess"`). Flatpak needs the rule on the host. |
+| macOS | dmg, notarized | LaunchAgent / SMAppService | hidapi opened non-exclusive |
+
+- **[decided] Version pinning:** gpui and gpui-kit are pinned to exact versions and upgraded on purpose. gpui-kit is wrapped in our own thin component layer (`lamzu-app/src/ui/`) so that an upgrade only touches one place.
+
+## 15. Milestones
+
+1. **M0 — Core:**
+   - workspace split
+   - typed errors and a strict response check
+   - transport trait with fixture tests
+   - `DeviceState` snapshot
+   - capability table
+   - E1 and E2
+   - *in progress on `refactor/core-workspace`*
+2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5).
+3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback.
+4. **M3 — Stream Deck:** rewrite the plugin as a thin client.
+5. **M4 — Design:**
+   - pick a direction
+   - tokens
+   - high-fidelity mockups of three screens: connected, asleep/empty, DPI editing
+   - gpui spike (E4)
+6. **M5 — App:**
+   - component layer and gallery
+   - main screen
+   - all §8 states
+   - undo
+   - keyboard
+7. **M6 — Ship:** packaging, udev rule, autostart, README, and a beta on Windows and Linux.
