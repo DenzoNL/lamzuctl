@@ -56,38 +56,31 @@ impl DeviceController {
         Ok(())
     }
 
-    /// Send a command and get the response using feature reports.
+    /// Send a command and return the validated response.
     ///
     /// The device intermittently returns a stale or not-yet-ready response,
-    /// especially right after a write such as a profile switch. Such a response
-    /// carries a bad marker or an opcode echo that does not match the command we
-    /// just sent, which would otherwise be silently parsed as real data (e.g. a
-    /// polling rate of 0, making a configured profile look unconfigured).
-    /// So validate the echo and retry with a growing delay before giving up.
-    fn send_and_receive(&self, command: &[u8; 64]) -> Result<Vec<u8>> {
+    /// especially right after a write such as a profile switch (or a write
+    /// from another process). Such a response carries a bad marker, or a
+    /// category / opcode echo that does not match the command we just sent,
+    /// and would otherwise be silently parsed as real data (e.g. a polling
+    /// rate of 0, making a configured profile look unconfigured). So validate
+    /// the echo (see [`Response::parse`]) and retry with a growing delay; if
+    /// every attempt is stale, fail with [`Error::StaleResponse`] rather than
+    /// returning invalid data.
+    fn send_and_receive(&self, command: &[u8; 64]) -> Result<Response> {
         const MAX_ATTEMPTS: u32 = 5;
-        let opcode = command[5];
-        let mut last: Option<Vec<u8>> = None;
 
         for attempt in 0..MAX_ATTEMPTS {
-            let response = self.send_and_receive_once(command, 10 + attempt * 15)?;
-
-            // A valid response has a 0xA0-0xAF marker and echoes our opcode.
-            // The echo sits at [6] on the new protocol, [5] on the old one.
-            let marker = response.get(1).copied().unwrap_or(0);
-            let echo_new = response.get(6).copied().unwrap_or(0);
-            let echo_old = response.get(5).copied().unwrap_or(0);
-
-            if (0xA0..=0xAF).contains(&marker) && (echo_new == opcode || echo_old == opcode) {
+            let bytes = self.send_and_receive_once(command, 10 + attempt * 15)?;
+            if let Some(response) = Response::parse(command, bytes) {
                 return Ok(response);
             }
-
-            last = Some(response);
         }
 
-        // Return the last response rather than erroring here, so the existing
-        // per-command validation produces its usual error message.
-        last.ok_or(Error::Disconnected)
+        Err(Error::StaleResponse {
+            expected_category: command_category(command),
+            expected_opcode: command_opcode(command),
+        })
     }
 
     /// One send/receive round trip.
@@ -130,12 +123,10 @@ impl DeviceController {
     pub fn get_profile(&self) -> Result<u8> {
         let cmd = build_command(DEVICE_ID_MOUSE, 0x01, CATEGORY_GENERAL, OP_GET_PROFILE, &[]);
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Profile
         // Device returns 1-based profile ID, or 0 when the mouse is not answering
         // the dongle (see `active_profile`).
-        get_response_byte(&response, 7)
+        response.data(DATA_PROFILE)
     }
 
     /// Get the active profile, verifying that the mouse itself is answering.
@@ -173,12 +164,10 @@ impl DeviceController {
     pub fn get_battery(&self) -> Result<BatteryStatus> {
         let cmd = build_command(DEVICE_ID_MOUSE, 0x02, CATEGORY_GENERAL, OP_GET_BATTERY, &[]);
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Charging, [8]=Percentage
         Ok(BatteryStatus {
-            percentage: get_response_byte(&response, 8)?,
-            charging: get_response_byte(&response, 7)? != 0,
+            percentage: response.data(DATA_BATTERY_PERCENT)?,
+            charging: response.data(DATA_BATTERY_CHARGING)? != 0,
         })
     }
 
@@ -192,10 +181,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Profile, [8]=Rate
-        let raw = get_response_byte(&response, 8)?;
+        let raw = response.data(DATA_PROFILE_VALUE)?;
         Ok(polling_rate_to_hz(raw))
     }
 
@@ -209,10 +196,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Profile, [8]=Stage
-        get_response_byte(&response, 8)
+        response.data(DATA_PROFILE_VALUE)
     }
 
     /// Get all DPI stages for the given profile
@@ -227,15 +212,12 @@ impl DeviceController {
             &[profile_id, stage_count],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Profile, [8]=NumStages
-        // DPI data starts at [9]: X_hi, X_lo, Y_hi, Y_lo for each stage
-        let num_stages = get_response_byte(&response, 8)? as usize;
+        // Data: profile echo, stage count, then X_hi, X_lo, Y_hi, Y_lo per stage.
+        let num_stages = usize::from(response.data(DATA_DPI_STAGE_COUNT)?);
         // A truncated trailing stage (fewer than 4 bytes) is dropped.
         let stages = response
-            .get(9..)
-            .unwrap_or_default()
+            .data_from(DATA_DPI_STAGES)?
             .as_chunks::<4>()
             .0
             .iter()
@@ -259,14 +241,10 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        // Response contains RGB triplets after header
-        // Header: [0]=RptID, [1]=Marker, [2]=?, [3]=DevID, [4]=Len, [5]=Cat, [6]=Opcode, [7]=Profile
-        // Colors start at [8]: R, G, B for each stage
+        // Data: profile echo, then R, G, B per stage.
         let colors = response
-            .get(8..)
-            .unwrap_or_default()
+            .data_from(DATA_DPI_COLORS)?
             .as_chunks::<3>()
             .0
             .iter()
@@ -346,7 +324,6 @@ impl DeviceController {
         cmd[5] = OP_GET_FIRMWARE_VERSION;
 
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
         // NOTE: A Maya X 8K answers this query with payload bytes
         // 00 00 00 12 00 1c (mouse) / 00 00 00 12 00 37 b0 00 01 (dongle),
@@ -354,25 +331,13 @@ impl DeviceController {
         // version encoding on this hardware is unknown; the distinguishing
         // data sits past the documented field (mouse 0x001c, dongle
         // 0x37b0 0001). Do not trust equal readings as "same firmware".
-        // Protocol detection from Lamzu source:
-        // - response[6] == 0x81 -> new protocol (data at byte 7+)
-        // - response[5] == 0x81 -> old protocol (data at byte 6+)
-        // New protocol: [7]=major, [8]=minor, [9]=patch, [10]=build.
-        // The old protocol shifts everything one byte to the left.
-        // Unknown formats fall back to the new-protocol positions.
-        let start = if get_response_byte(&response, 6)? != OP_GET_FIRMWARE_VERSION
-            && get_response_byte(&response, 5)? == OP_GET_FIRMWARE_VERSION
-        {
-            6
-        } else {
-            7
-        };
-
+        // The web app accepts this answer in both the standard and the
+        // byte-shifted (hidIndex=1) layout; `data_any_layout` follows suit.
         Ok(FirmwareVersion {
-            major: get_response_byte(&response, start)?,
-            minor: get_response_byte(&response, start + 1)?,
-            patch: get_response_byte(&response, start + 2)?,
-            build: get_response_byte(&response, start + 3)?,
+            major: response.data_any_layout(DATA_FIRMWARE)?,
+            minor: response.data_any_layout(DATA_FIRMWARE + 1)?,
+            patch: response.data_any_layout(DATA_FIRMWARE + 2)?,
+            build: response.data_any_layout(DATA_FIRMWARE + 3)?,
         })
     }
 
@@ -387,9 +352,8 @@ impl DeviceController {
         cmd[6] = profile_id;
 
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        get_response_byte(&response, 8)
+        response.data(DATA_PROFILE_VALUE)
     }
 
     /// Get lift-off distance (LOD) for the given profile
@@ -405,10 +369,9 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
         // Decode LOD value - if bit 7 is set, value is in 0.1mm units
-        let raw = get_response_byte(&response, 8)?;
+        let raw = response.data(DATA_PROFILE_VALUE)?;
         let lod = if raw & 0x80 != 0 {
             // Value is (raw & 0x7F) * 0.1 mm
             ((raw & 0x7F) as f32) * 0.1
@@ -430,9 +393,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        Ok(get_response_byte(&response, 8)? == 1)
+        Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
 
     /// Get angle snap setting for the given profile
@@ -447,9 +409,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        Ok(get_response_byte(&response, 8)? == 1)
+        Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
 
     /// Get angle tuning value for the given profile
@@ -464,10 +425,9 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
         // Value is stored as unsigned but represents signed
-        Ok(get_response_byte(&response, 8)? as i8)
+        Ok(response.data(DATA_PROFILE_VALUE)? as i8)
     }
 
     /// Get 20K FPS extreme mode for the given profile
@@ -484,9 +444,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        Ok(get_response_byte(&response, 8)? == 1)
+        Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
 
     /// Get ripple control setting for the given profile
@@ -501,9 +460,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        Ok(get_response_byte(&response, 8)? == 1)
+        Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
 
     /// Get performance mode for the given profile
@@ -520,9 +478,8 @@ impl DeviceController {
             &[profile_id],
         );
         let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
 
-        Ok(if get_response_byte(&response, 8)? == 1 {
+        Ok(if response.data(DATA_PROFILE_VALUE)? == 1 {
             PerformanceMode::Competition
         } else {
             PerformanceMode::HighSpeed
@@ -568,8 +525,7 @@ impl DeviceController {
         cmd[5] = OP_SET_PROFILE;
         cmd[6] = profile_id;
 
-        let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
+        self.send_and_receive(&cmd)?;
 
         // A profile switch takes a moment to apply. Returning immediately lets
         // the next command (often a separate process, e.g. a Stream Deck key)
@@ -596,8 +552,7 @@ impl DeviceController {
             &[profile_id, stage],
         );
 
-        let response = self.send_and_receive(&cmd)?;
-        validate_response(&response)?;
+        self.send_and_receive(&cmd)?;
 
         Ok(())
     }
