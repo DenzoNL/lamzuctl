@@ -1,0 +1,290 @@
+//! End-to-end: the agent in-process on the simulated mouse, real IPC
+//! clients over a test-specific pipe/socket.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use lamzu_core::Setting;
+use lamzu_core::fake::FakeMouse;
+use lamzu_ipc::{
+    Cause, Change, Client, ClientError, ErrorCode, Link, Notification, PROTO_VERSION, StateChanged,
+    client_kind, topic,
+};
+use lamzud::{Agent, FakeBackend, Timings};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+fn endpoint() -> String {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let name = format!("lamzuctl-test-{}-{n}", std::process::id());
+    if cfg!(windows) {
+        format!(r"\\.\pipe\{name}")
+    } else {
+        std::env::temp_dir()
+            .join(format!("{name}.sock"))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn fast() -> Timings {
+    Timings {
+        health: Duration::from_secs(120),
+        visible: Duration::from_secs(120),
+        asleep_probe: Duration::from_secs(120),
+        discovery: Duration::from_millis(100),
+    }
+}
+
+fn start(mouse: &FakeMouse) -> (Agent, String) {
+    let ep = endpoint();
+    let agent = Agent::start(FakeBackend::new(mouse.clone()), &ep, "test", fast()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while agent.hub().snapshot().is_none() {
+        assert!(Instant::now() < deadline, "device never discovered");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (agent, ep)
+}
+
+fn connect(ep: &str) -> Client {
+    Client::connect_to(ep, client_kind::CLI, "test", Duration::from_secs(2)).unwrap()
+}
+
+/// Wait for a `state.changed` matching `pred`, skipping others.
+fn wait_state(client: &Client, pred: impl Fn(&StateChanged) -> bool) -> StateChanged {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match client.next_notification(left) {
+            Some(Notification::StateChanged(s)) if pred(&s) => return s,
+            Some(_) => {}
+            None => panic!("no matching state.changed within {WAIT:?}"),
+        }
+    }
+}
+
+#[test]
+fn set_from_one_client_notifies_the_other() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let writer = connect(&ep);
+    let watcher = connect(&ep);
+    assert_eq!(writer.hello().proto, PROTO_VERSION);
+    assert_ne!(writer.hello().client_id, watcher.hello().client_id);
+    watcher
+        .subscribe(&[topic::STATE, topic::DEVICES], true)
+        .unwrap();
+
+    let devices = writer.devices().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].model.as_deref(), Some("Maya X"));
+    assert!(devices[0].capabilities.is_some());
+
+    let before = writer.state(None).unwrap();
+    assert_eq!(before.link, Link::Connected);
+    assert_eq!(
+        before.state.as_ref().unwrap().profiles[1].polling_rate,
+        4000
+    );
+
+    // Write an inactive profile's polling rate.
+    let result = writer
+        .set(None, Some(2), Change::Setting(Setting::PollingRate(2000)))
+        .unwrap();
+    assert_eq!(result.profile, Some(2));
+    assert_eq!(
+        result.applied,
+        Some(Change::Setting(Setting::PollingRate(2000)))
+    );
+    assert_eq!(
+        result.snapshot.state.as_ref().unwrap().profiles[1].polling_rate,
+        2000
+    );
+    let seen = wait_state(&watcher, |s| s.cause == Cause::Write);
+    assert_eq!(seen.origin_client, Some(writer.hello().client_id));
+    assert_eq!(
+        seen.snapshot.state.as_ref().unwrap().profiles[1].polling_rate,
+        2000
+    );
+
+    // Switch profile: the sensor settings in the snapshot follow.
+    let result = writer.set(None, None, Change::ActiveProfile(3)).unwrap();
+    let state = result.snapshot.state.unwrap();
+    assert_eq!(state.active_profile, 3);
+    assert_eq!(state.active_dpi_stage, state.profiles[2].active_dpi_stage);
+    let seen = wait_state(&watcher, |s| {
+        s.snapshot.state.as_ref().unwrap().active_profile == 3
+    });
+    assert_eq!(seen.origin_client, Some(writer.hello().client_id));
+
+    // A stage-count change re-reads the profile (colours, stages).
+    let result = writer
+        .set(None, None, Change::Setting(Setting::DpiStageCount(2)))
+        .unwrap();
+    let p3 = &result.snapshot.state.unwrap().profiles[2];
+    assert_eq!((p3.dpi_stages.len(), p3.dpi_colors.len()), (2, 2));
+
+    // Validation errors come back typed; nothing is written.
+    let writes = mouse.write_count();
+    let err = writer
+        .set(None, None, Change::Setting(Setting::Debounce(99)))
+        .unwrap_err();
+    let ClientError::Rpc(e) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.kind(), ErrorCode::InvalidArgument);
+    let err = writer
+        .set(None, None, Change::Setting(Setting::Fps20k(true)))
+        .unwrap_err();
+    let ClientError::Rpc(e) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.kind(), ErrorCode::Blocked);
+    assert!(e.data.unwrap().reason.is_some());
+    assert_eq!(mouse.write_count(), writes);
+
+    // Unknown device and method.
+    let err = writer.state(Some("dead:beef")).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(e) if e.kind() == ErrorCode::NotFound));
+    let err = writer.call::<serde_json::Value>("nope", ()).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(e) if e.kind() == ErrorCode::MethodNotFound));
+}
+
+#[test]
+fn push_events_update_subscribers() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], false).unwrap();
+
+    mouse.press_dpi_button();
+    let seen = wait_state(&client, |s| s.cause == Cause::Event);
+    let state = seen.snapshot.state.unwrap();
+    assert_eq!(state.active_dpi_stage, 3);
+    assert_eq!(seen.origin_client, None);
+
+    mouse.set_battery(42, true);
+    let seen = wait_state(&client, |s| {
+        s.snapshot.state.as_ref().unwrap().battery.percentage == 42
+    });
+    assert!(seen.snapshot.state.unwrap().battery.charging);
+}
+
+#[test]
+fn asleep_mouse() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], false).unwrap();
+
+    mouse.set_asleep(true);
+    let seen = wait_state(&client, |s| s.snapshot.link == Link::Asleep);
+    // Last known values stay available.
+    assert!(seen.snapshot.state.is_some());
+    assert_eq!(client.state(None).unwrap().link, Link::Asleep);
+
+    let err = client
+        .set(None, None, Change::Setting(Setting::MotionSync(true)))
+        .unwrap_err();
+    let ClientError::Rpc(e) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.kind(), ErrorCode::Asleep);
+    assert!(matches!(e.to_core(), Some(lamzu_core::Error::MouseAsleep)));
+
+    // 04 06 01: full re-read, back to connected.
+    mouse.set_asleep(false);
+    wait_state(&client, |s| s.snapshot.link == Link::Connected);
+}
+
+#[test]
+fn asleep_at_startup_reports_asleep() {
+    let mouse = FakeMouse::new();
+    mouse.set_asleep(true);
+    let (_agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    let err = client.state(None).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(e) if e.kind() == ErrorCode::Asleep));
+    client.subscribe(&[topic::STATE], false).unwrap();
+    mouse.set_asleep(false);
+    let seen = wait_state(&client, |s| s.snapshot.link == Link::Connected);
+    assert!(seen.snapshot.state.is_some());
+}
+
+#[test]
+fn unplug_and_replug() {
+    let mouse = FakeMouse::new();
+    let (agent, ep) = start(&mouse);
+    let client = connect(&ep);
+    client
+        .subscribe(&[topic::STATE, topic::DEVICES], false)
+        .unwrap();
+
+    mouse.unplug();
+    wait_state(&client, |s| s.snapshot.link == Link::Disconnected);
+    let err = client.state(None).unwrap_err();
+    assert!(matches!(err, ClientError::Rpc(e) if e.kind() == ErrorCode::NotFound));
+    assert!(agent.hub().devices().is_empty());
+
+    mouse.replug();
+    wait_state(&client, |s| s.snapshot.link == Link::Connected);
+    assert_eq!(client.devices().unwrap().len(), 1);
+}
+
+#[test]
+fn protocol_mismatch_is_rejected() {
+    let mouse = FakeMouse::new();
+    let (_agent, ep) = start(&mouse);
+    let err = Client::connect_with_proto(
+        &ep,
+        client_kind::APP,
+        "test",
+        Duration::from_secs(2),
+        PROTO_VERSION + 1,
+    )
+    .err()
+    .expect("mismatch accepted");
+    assert!(
+        matches!(err, ClientError::ProtocolMismatch { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn no_agent_is_not_running() {
+    let err = Client::connect_to(
+        &endpoint(),
+        client_kind::CLI,
+        "test",
+        Duration::from_millis(150),
+    )
+    .err()
+    .expect("connected to nothing");
+    assert!(matches!(err, ClientError::NotRunning(_)), "{err:?}");
+}
+
+#[test]
+fn visible_subscriber_gets_periodic_snapshots() {
+    let mouse = FakeMouse::new();
+    let ep = endpoint();
+    let timings = Timings {
+        visible: Duration::from_millis(200),
+        ..fast()
+    };
+    let agent = Agent::start(FakeBackend::new(mouse.clone()), &ep, "test", timings).unwrap();
+    while agent.hub().snapshot().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let client = connect(&ep);
+    client.subscribe(&[topic::STATE], true).unwrap();
+    // A change the device makes without an event (another program wrote
+    // it) shows up through the visible-client snapshot.
+    let other = mouse.controller();
+    other.set_debounce_time(1, 7).unwrap();
+    let seen = wait_state(&client, |s| {
+        s.cause == Cause::Poll && s.snapshot.state.as_ref().unwrap().sensor.debounce_ms == 7
+    });
+    assert_eq!(seen.snapshot.link, Link::Connected);
+}

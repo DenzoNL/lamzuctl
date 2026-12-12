@@ -4103,6 +4103,12 @@ dependencies = [
 name = "lamzud"
 version = "0.2.0"
 dependencies = [
+ "interprocess",
+ "lamzu-core",
+ "lamzu-ipc",
+ "log",
+ "serde",
+ "serde_json",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
