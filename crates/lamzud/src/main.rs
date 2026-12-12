@@ -29,6 +29,7 @@ mod icon;
 mod instance;
 mod logging;
 mod tray;
+mod win_dark_menu;
 
 use std::process::Command;
 use std::time::Duration;
@@ -191,6 +192,9 @@ fn run_tray(agent: &Agent) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    // Dark/light context menu following the system theme; set before the
+    // menu is created.
+    win_dark_menu::follow_system_theme();
     let mut tray = match tray::Tray::new(&current_view(agent)) {
         Ok(t) => t,
         Err(e) => fail(format!("cannot create tray icon: {e}")),
@@ -209,6 +213,9 @@ fn run_tray(agent: &Agent) {
     // tray-icon queues menu events from its window procedure into a channel;
     // drain it after each dispatched message.
     win32::pump(|| {
+        if win_dark_menu::take_theme_change() {
+            let _ = tray.icon.set_icon(icon::mouse_glyph().ok());
+        }
         if dirty.swap(false, Ordering::AcqRel) {
             tray.show(&current_view(agent));
         }
