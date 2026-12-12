@@ -1,20 +1,12 @@
-//! Lamzu Stream Deck plugin.
+//! Lamzu Stream Deck plugin: a thin client of the lamzud agent.
 //!
-//! Supports profile cycling, DPI stage cycling, and battery monitoring.
 //! Launched by the Stream Deck app with `-port`, `-pluginUUID`,
 //! `-registerEvent` and `-info` arguments.
 
-mod action;
-mod device;
-mod events;
-mod image;
-mod log;
-mod protocol;
-
-use crate::log::log;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use protocol::RegistrationMessage;
+use lamzu_streamdeck::log::{self, log};
+use lamzu_streamdeck::protocol::RegistrationMessage;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 /// Command line arguments passed by Stream Deck
@@ -92,6 +84,8 @@ async fn run() -> Result<()> {
     let (ws, _) = connect_async(format!("ws://127.0.0.1:{}", args.port))
         .await
         .context("Failed to connect to Stream Deck")?;
+    let endpoint =
+        lamzu_ipc::endpoint::endpoint().context("Cannot determine the agent endpoint")?;
     let (mut writer, reader) = ws.split();
 
     let registration = serde_json::to_string(&RegistrationMessage {
@@ -104,5 +98,5 @@ async fn run() -> Result<()> {
         .context("Failed to register with Stream Deck")?;
     log("Registered with Stream Deck");
 
-    events::run(reader, writer).await
+    lamzu_streamdeck::run(reader, writer, args.plugin_uuid, endpoint).await
 }

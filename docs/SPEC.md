@@ -78,6 +78,11 @@ crates/lamzu-streamdeck  Stream Deck plugin; IPC client only
 crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-core
 ```
 
+`lamzu-core`'s device access (controller, discovery, transport, lock, fake
+mouse) sits behind its default `hid` feature. The workspace dependency turns
+default features off; `lamzud` and `lamzuctl` opt in, so `lamzu-ipc`, the GUI
+and the Stream Deck plugin don't link hidapi.
+
 ### 4.2 The agent (`lamzud`) [decided]
 
 - A per-user background process, started at login. It is **not** a system service and needs no admin rights.
@@ -306,6 +311,16 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 - **Agent not running:** key title "lamzuctl" with the alert overlay. Pressing it tries to start the agent from its installed location; if the agent isn't installed, it opens the download page.
 - **Version mismatch:** the key shows "Update lamzuctl".
 
+### 10.1 As implemented in M3 (2026-12-12)
+
+- **Actions:** `…lamzuctl.profile` (`press`: cycle over `selectedValues`, empty = all, or set `profile`), `…lamzuctl.dpi` (`press`: cycle, set `stage`, up, down; up/down stop at the ends) and `…lamzuctl.status` (battery bar + current DPI; a press sends `refresh`). The 1.x mode-based `…lamzuctl.action` stays, hidden from the action list, so existing keys keep working.
+- **Connection:** a dedicated thread owns the blocking `lamzu-ipc` client: `hello`, `subscribe` (`state` + `devices`, with the current visibility), `devices.list`, `state.get`, then it forwards notifications. When the agent is missing or goes away it retries after 1 s, doubling to 30 s; launching the agent resets the backoff. `set`/`visibility`/`refresh` run on tokio's blocking pool. No polling anywhere.
+- **Visibility:** `true` while at least one key is on screen (`willAppear`/`willDisappear`).
+- **Asleep:** the key shows the last known value dimmed with "asleep"; a press shows the Stream Deck alert and sends nothing. `not_applied`, `blocked` and other errors: alert, and the plugin log gets the code and `reason` / `reverted_value`.
+- **Agent not running:** title "lamzuctl" over a warning image. A press starts lamzud from `LAMZUD_PATH`, the install folder set in the Property Inspector (a global setting), `%LOCALAPPDATA%\Programs\lamzuctl\lamzud.exe`, then `PATH`; otherwise it opens <https://github.com/DenzoNL/lamzuctl/releases>. A press on "Update lamzuctl" opens the same page.
+- **Multiple devices:** the plugin follows the agent's current device; the 1.x per-key device selector is gone.
+- **Size and idle cost** (Windows, 3 keys visible, 60 s): CPU 47 ms → 0 ms (below the 15.6 ms timer resolution), private memory 1.4 → 1.3 MB. The binary is 1.37 MB → 0.82 MB, but only because of the new `plugin` build profile (`opt-level = "z"`, fat LTO, `panic = "abort"`). With the same profile the IPC client is bigger than the old direct-HID code (0.82 MB vs 0.59 MB), mostly serde and std threading/channel code for full `DeviceState` snapshots.
+
 ## 11. Experiments before building [open]
 
 | # | Question | How | Owner |
@@ -389,7 +404,7 @@ These apply to both directions:
 2. **M1 — Setters:** every v1 setter, verified on the Maya X (E5). **Done 2026-12-12**; hardware findings in PROTOCOL.md.
    - The E3 and E4 spikes landed as `crates/lamzud` and `crates/lamzu-app` (fake data).
 3. **M2 — Agent and IPC:** `lamzu-ipc`, then `lamzud` with tray (E3), then the CLI as a client with direct fallback. **Done 2026-12-12** (see §5.1).
-4. **M3 — Stream Deck:** rewrite the plugin as a thin client.
+4. **M3 — Stream Deck:** rewrite the plugin as a thin client. **Done 2026-12-12** (see §10.1); not yet tried on Stream Deck hardware.
 5. **M4 — Design:**
    - pick a direction
    - tokens

@@ -1,254 +1,255 @@
 // Lamzu Stream Deck Property Inspector
+//
+// One inspector for all actions; the sections shown depend on the action
+// UUID. Profiles and DPI stages come from the plugin, which gets them from
+// the lamzud agent (the inspector never talks to the mouse).
+
+const ACTIONS = {
+    'io.github.denzonl.lamzuctl.profile': 'profile',
+    'io.github.denzonl.lamzuctl.dpi': 'dpi',
+    'io.github.denzonl.lamzuctl.status': 'status',
+    'io.github.denzonl.lamzuctl.action': 'legacy',
+};
+const HEADINGS = {
+    profile: 'Lamzu Profile',
+    dpi: 'Lamzu DPI',
+    status: 'Lamzu Status',
+    legacy: 'Lamzu Mouse Control',
+};
+// Until the agent reports the real numbers
+const DEFAULT_PROFILES = 3;
 
 let websocket = null;
 let uuid = null;
 let actionInfo = null;
+let kind = 'legacy';
 let settings = {};
+let profileCount = DEFAULT_PROFILES;
+let stages = [];
 
-// Called by Stream Deck when PI loads
+const $ = (id) => document.getElementById(id);
+
+// Called by Stream Deck when the inspector loads
 function connectElgatoStreamDeckSocket(port, pluginUUID, registerEvent, info, action) {
     uuid = pluginUUID;
     actionInfo = JSON.parse(action);
+    kind = ACTIONS[actionInfo.action] || 'legacy';
     settings = actionInfo.payload.settings || {};
 
-    // Connect to Stream Deck
     websocket = new WebSocket(`ws://127.0.0.1:${port}`);
 
     websocket.onopen = () => {
-        // Register property inspector
-        websocket.send(JSON.stringify({
-            event: registerEvent,
-            uuid: uuid
-        }));
-
-        // Initialize UI with current settings
+        websocket.send(JSON.stringify({ event: registerEvent, uuid: uuid }));
+        websocket.send(JSON.stringify({ event: 'getGlobalSettings', context: uuid }));
+        $('heading').textContent = HEADINGS[kind];
+        buildProfileControls();
+        buildStageOptions();
         updateUI();
-
-        // Request device list and state from plugin
-        sendToPlugin({ command: 'getDevices' });
         sendToPlugin({ command: 'getState' });
     };
 
     websocket.onmessage = (evt) => {
         const data = JSON.parse(evt.data);
-
         switch (data.event) {
             case 'didReceiveSettings':
                 settings = data.payload.settings || {};
                 updateUI();
                 break;
-
+            case 'didReceiveGlobalSettings':
+                $('installPath').value = (data.payload.settings || {}).installPath || '';
+                break;
             case 'sendToPropertyInspector':
-                handlePluginMessage(data.payload);
+                if (data.payload.event === 'deviceState') {
+                    updateStatus(data.payload);
+                }
                 break;
         }
     };
-
-    websocket.onerror = (evt) => {
-        console.error('WebSocket error:', evt);
-    };
-
-    websocket.onclose = () => {
-        console.log('WebSocket closed');
-    };
 }
 
-// Handle messages from the plugin
-function handlePluginMessage(payload) {
-    switch (payload.event) {
-        case 'deviceList':
-            populateDeviceSelector(payload.devices);
-            break;
-
-        case 'deviceState':
-            updateStatus(payload);
-            break;
-    }
-}
-
-// Populate device selector dropdown
-function populateDeviceSelector(devices) {
-    const select = document.getElementById('deviceSelector');
-    const currentValue = select.value;
-
-    // Clear existing options except auto-detect
-    while (select.options.length > 1) {
-        select.remove(1);
-    }
-
-    // Add devices
-    devices.forEach((device, index) => {
+// Profile dropdown and cycle checkboxes for `profileCount` profiles
+function buildProfileControls() {
+    const select = $('profile');
+    select.replaceChildren();
+    const group = $('profileCheckboxes');
+    group.replaceChildren();
+    for (let i = 1; i <= profileCount; i++) {
         const opt = document.createElement('option');
-        opt.value = (index + 1).toString(); // 1-based index
-        opt.textContent = device.name || `Device ${index + 1}`;
+        opt.value = String(i);
+        opt.textContent = `P${i}`;
         select.appendChild(opt);
-    });
 
-    // Restore selection
-    if (currentValue) {
-        select.value = currentValue;
+        const item = document.createElement('div');
+        item.className = 'checkbox-item';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.id = `profile${i}`;
+        box.value = String(i);
+        box.addEventListener('change', saveSettings);
+        const label = document.createElement('label');
+        label.htmlFor = box.id;
+        label.textContent = `P${i}`;
+        item.append(box, label);
+        group.appendChild(item);
     }
 }
 
-// Update status display
+// Stage dropdown: the active profile's stages with their DPI
+function buildStageOptions() {
+    const select = $('stage');
+    select.replaceChildren();
+    const count = Math.max(stages.length, 1);
+    for (let i = 1; i <= Math.max(count, settings.stage || 1); i++) {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = stages[i - 1] ? `Stage ${i} (${stages[i - 1]} DPI)` : `Stage ${i}`;
+        select.appendChild(opt);
+    }
+}
+
 function updateStatus(state) {
-    const statusEl = document.getElementById('status');
+    if (state.profiles && state.profiles !== profileCount) {
+        profileCount = state.profiles;
+        buildProfileControls();
+        updateUI();
+    }
+    if (state.stages && JSON.stringify(state.stages) !== JSON.stringify(stages)) {
+        stages = state.stages;
+        buildStageOptions();
+        updateUI();
+    }
+
     const line = (text, className) => {
         const el = document.createElement('div');
         el.textContent = text;
         if (className) el.className = className;
         return el;
     };
-
-    if (state.status === 'connected') {
+    const statusEl = $('status');
+    const name = state.deviceName || 'Lamzu mouse';
+    if (state.agent === 'not_running') {
         statusEl.replaceChildren(
-            line(state.deviceName, 'status-connected'),
-            line(`Profile: ${state.profile}, DPI Stage: ${state.dpiStage}`),
-            line(`Battery: ${state.battery}%${state.charging ? ' (charging)' : ''}`)
+            line('lamzuctl agent not running', 'status-disconnected'),
+            line('Press the key to start it')
+        );
+    } else if (state.agent === 'mismatch') {
+        statusEl.replaceChildren(line('Update lamzuctl', 'status-disconnected'));
+    } else if (state.agent === 'connecting') {
+        statusEl.replaceChildren(line('Connecting...'));
+    } else if (state.status === 'connected') {
+        statusEl.replaceChildren(
+            line(name, 'status-connected'),
+            line(`Profile ${state.profile}, DPI stage ${state.dpiStage}`),
+            line(`Battery ${state.battery}%${state.charging ? ' (charging)' : ''}`)
         );
     } else if (state.status === 'asleep') {
         statusEl.replaceChildren(
-            line(state.deviceName || 'Receiver found', 'status-connected'),
-            line('Mouse is asleep or out of range', 'status-disconnected')
+            line(name, 'status-asleep'),
+            line('Mouse is asleep or out of range')
         );
     } else {
-        statusEl.replaceChildren(line('Not connected', 'status-disconnected'));
+        statusEl.replaceChildren(line('No mouse connected', 'status-disconnected'));
     }
 }
 
-// Update UI from settings
+function show(id, visible) {
+    $(id).classList.toggle('hidden', !visible);
+}
+
 function updateUI() {
-    // Set mode
-    const modeEl = document.getElementById('mode');
-    modeEl.value = settings.mode || 'battery';
-
-    // Update visibility of profile/DPI containers
-    updateContainerVisibility();
-
-    // Set checkbox states based on selectedValues (only for profile mode)
-    const selectedValues = settings.selectedValues || [];
-
-    // Update profile checkboxes
-    for (let i = 1; i <= 5; i++) {
-        const checkbox = document.getElementById(`profile${i}`);
-        if (checkbox) {
-            checkbox.checked = selectedValues.includes(i);
-        }
+    const selected = settings.selectedValues || [];
+    for (let i = 1; i <= profileCount; i++) {
+        $(`profile${i}`).checked = selected.includes(i);
     }
+    $('showBattery').checked = !!settings.showBattery;
+    $('mode').value = settings.mode || 'battery';
+    $('profilePress').value = settings.press === 'set' ? 'set' : 'cycle';
+    $('profile').value = String(settings.profile || 1);
+    $('dpiPress').value = ['set', 'up', 'down'].includes(settings.press) ? settings.press : 'cycle';
+    $('stage').value = String(settings.stage || 1);
 
-    // Set showBattery checkbox
-    const showBatteryEl = document.getElementById('showBattery');
-    if (showBatteryEl) {
-        showBatteryEl.checked = settings.showBattery || false;
-    }
-
-    // Set device selector
-    if (settings.deviceSelector) {
-        document.getElementById('deviceSelector').value = settings.deviceSelector;
-    }
+    const legacyMode = $('mode').value;
+    const profilePress = $('profilePress').value;
+    const dpiPress = $('dpiPress').value;
+    show('mode-container', kind === 'legacy');
+    show('profile-press-container', kind === 'profile');
+    show('profile-container', kind === 'profile' && profilePress === 'set');
+    show('profiles-container',
+        (kind === 'profile' && profilePress === 'cycle') ||
+        (kind === 'legacy' && legacyMode === 'profile'));
+    show('dpi-press-container', kind === 'dpi');
+    show('stage-container', kind === 'dpi' && dpiPress === 'set');
+    show('battery-toggle-container',
+        kind === 'profile' || kind === 'dpi' || (kind === 'legacy' && legacyMode !== 'battery'));
 }
 
-// Update container visibility based on mode
-function updateContainerVisibility() {
-    const mode = document.getElementById('mode').value;
-    const profilesContainer = document.getElementById('profiles-container');
-    const dpiInfo = document.getElementById('dpi-info');
-    const batteryToggleContainer = document.getElementById('battery-toggle-container');
-
-    // Show profiles for profile mode, info text for DPI mode, hide both for battery
-    profilesContainer.classList.toggle('hidden', mode !== 'profile');
-    dpiInfo.classList.toggle('hidden', mode !== 'dpi');
-
-    // Show battery toggle for profile and DPI modes (not for battery mode itself)
-    batteryToggleContainer.classList.toggle('hidden', mode === 'battery');
-}
-
-// Get selected values from checkboxes (only used for profile mode)
-function getSelectedValues() {
-    const mode = document.getElementById('mode').value;
+function checkedProfiles() {
     const values = [];
-
-    if (mode === 'profile') {
-        for (let i = 1; i <= 5; i++) {
-            const checkbox = document.getElementById(`profile${i}`);
-            if (checkbox && checkbox.checked) {
-                values.push(i);
-            }
-        }
+    for (let i = 1; i <= profileCount; i++) {
+        if ($(`profile${i}`).checked) values.push(i);
     }
-    // DPI mode doesn't need selected values - it cycles through all available stages
-
     return values;
 }
 
-// Send message to plugin
 function sendToPlugin(payload) {
     if (websocket && websocket.readyState === WebSocket.OPEN) {
         websocket.send(JSON.stringify({
             event: 'sendToPlugin',
             action: actionInfo.action,
             context: uuid,
-            payload: payload
+            payload: payload,
         }));
     }
 }
 
-// Save settings to Stream Deck
 function saveSettings() {
-    const mode = document.getElementById('mode').value;
-    const deviceSelector = document.getElementById('deviceSelector').value;
-    const selectedValues = getSelectedValues();
-    const showBattery = document.getElementById('showBattery').checked;
+    const showBattery = $('showBattery').checked;
+    if (kind === 'profile') {
+        settings = {
+            press: $('profilePress').value,
+            profile: parseInt($('profile').value, 10) || 1,
+            selectedValues: checkedProfiles(),
+            showBattery: showBattery,
+        };
+    } else if (kind === 'dpi') {
+        settings = {
+            press: $('dpiPress').value,
+            stage: parseInt($('stage').value, 10) || 1,
+            showBattery: showBattery,
+        };
+    } else if (kind === 'legacy') {
+        const mode = $('mode').value;
+        settings = {
+            mode: mode,
+            selectedValues: mode === 'profile' ? checkedProfiles() : [],
+            showBattery: showBattery,
+        };
+    } else {
+        settings = {};
+    }
+    updateUI();
+    if (websocket && websocket.readyState === WebSocket.OPEN) {
+        websocket.send(JSON.stringify({ event: 'setSettings', context: uuid, payload: settings }));
+    }
+}
 
-    settings = {
-        mode: mode,
-        selectedValues: selectedValues,
-        deviceSelector: deviceSelector || null,
-        showBattery: showBattery
-    };
-
+function saveGlobalSettings() {
     if (websocket && websocket.readyState === WebSocket.OPEN) {
         websocket.send(JSON.stringify({
-            event: 'setSettings',
+            event: 'setGlobalSettings',
             context: uuid,
-            payload: settings
+            payload: { installPath: $('installPath').value.trim() },
         }));
     }
 }
 
-// Event listeners
 document.addEventListener('DOMContentLoaded', () => {
-    // Mode change handler
-    document.getElementById('mode').addEventListener('change', () => {
-        updateContainerVisibility();
-        // Clear checkboxes when changing mode
-        clearCheckboxes();
-        saveSettings();
-    });
-
-    // Profile checkbox listeners
-    for (let i = 1; i <= 5; i++) {
-        const checkbox = document.getElementById(`profile${i}`);
-        if (checkbox) {
-            checkbox.addEventListener('change', saveSettings);
-        }
+    for (const id of ['mode', 'profilePress', 'profile', 'dpiPress', 'stage', 'showBattery']) {
+        $(id).addEventListener('change', saveSettings);
     }
-
-    // Battery toggle listener
-    document.getElementById('showBattery').addEventListener('change', saveSettings);
-
-    document.getElementById('deviceSelector').addEventListener('change', saveSettings);
-
-    document.getElementById('refreshBtn').addEventListener('click', () => {
-        sendToPlugin({ command: 'getDevices' });
+    $('installPath').addEventListener('change', saveGlobalSettings);
+    $('refreshBtn').addEventListener('click', () => {
+        sendToPlugin({ command: 'reconnect' });
         sendToPlugin({ command: 'getState' });
     });
 });
-
-// Clear profile checkboxes
-function clearCheckboxes() {
-    for (let i = 1; i <= 5; i++) {
-        const checkbox = document.getElementById(`profile${i}`);
-        if (checkbox) checkbox.checked = false;
-    }
-}

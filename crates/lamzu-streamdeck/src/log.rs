@@ -7,12 +7,24 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
+static PATH_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
 pub fn log_path() -> PathBuf {
-    std::env::temp_dir().join("lamzu-streamdeck.log")
+    PATH_OVERRIDE
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join("lamzu-streamdeck.log"))
+}
+
+/// Log to `path` instead (for tests, so they never write to the real
+/// plugin's log). Only the first call has an effect.
+pub fn redirect(path: PathBuf) {
+    let _ = PATH_OVERRIDE.set(path);
 }
 
 /// Append a line to the log file. Errors are ignored: logging must never
