@@ -168,7 +168,7 @@ Newline-delimited JSON-RPC 2.0. Every message carries the full state it refers t
    - **`ResetProfile` is not offered.** Profile reset (cat 0x00, op 0x0D) is on the PROTOCOL.md §13 blocklist. **[open]** §7.2 still lists "Reset profile" for the GUI. Either add an explicit, confirmed core API for it or drop it from v1.
 5. **`devices.list` entries** add `product`, `vendor_id` and `product_id`. `id` is `"vid:pid"`.
 6. **Endpoint security (Windows).**
-   - The pipe is `\.\pipe\lamzuctl-<SID>`, and remote clients are rejected (interprocess =2.4.11).
+   - The pipe is `\\.\pipe\lamzuctl-<SID>`, and remote clients are rejected (interprocess =2.4.11).
    - It has a protected DACL that grants only the current user.
    - **Known gap:** the server's identity isn't checked, so another process run by the same user could take the pipe name first.
 7. **Environment variables.**
