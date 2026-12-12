@@ -54,7 +54,7 @@ This builds three binaries in `target\release\`:
 | `lamzu-app.exe` | The desktop app |
 | `lamzuctl.exe` | The CLI |
 
-Keep `lamzud.exe` and `lamzu-app.exe` in the same folder: the app starts the agent from next to itself when the agent isn't running, and the tray's "Open lamzuctl…" starts the app the same way. The app is a large binary (~30 MB) because it bundles its GPU UI toolkit. The agent is small.
+Keep `lamzud.exe` and `lamzu-app.exe` in the same folder: the app starts the agent from next to itself when the agent isn't running, and the tray's "Open lamzuctl…" starts the app the same way. The app is about 17 MB because it bundles its GPU UI toolkit; the agent is under 1 MB.
 
 The agent doesn't register itself to start at login yet; the installer will. Until then, put a shortcut to `lamzud.exe` in `shell:startup` if you want it always running.
 
