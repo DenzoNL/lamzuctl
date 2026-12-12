@@ -54,3 +54,6 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 [lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+[build-dependencies]
+embed-resource = "3.0.12"
