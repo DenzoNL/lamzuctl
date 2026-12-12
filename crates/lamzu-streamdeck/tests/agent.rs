@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use lamzu_ipc::{Client, client_kind};
-use lamzu_streamdeck::model::{AgentStatus, MouseView};
+use lamzu_streamdeck::model::{self, AgentStatus, MouseView};
 use lamzu_streamdeck::plugin::{Input, Plugin};
 use lamzu_streamdeck::protocol::{SettingsPayload, StreamDeckCommand, StreamDeckEvent};
-use lamzu_streamdeck::settings::{ACTION_DPI, ACTION_STATUS};
+use lamzu_streamdeck::settings::{ACTION_DPI, ACTION_PROFILE, ACTION_STATUS};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -292,4 +292,83 @@ async fn reconnects_and_resubscribes_when_the_agent_comes_and_goes() {
     h.stream_deck(key_down(ACTION_DPI, "dpi"));
     h.until("set after reconnect", |h| h.sets_ok == 1).await;
     assert_ne!(stage_of(&ep), before);
+}
+
+fn profile_of(endpoint: &str) -> u8 {
+    let client = Client::connect_to(endpoint, client_kind::CLI, "test", WAIT).unwrap();
+    client.state(None).unwrap().state.unwrap().active_profile
+}
+
+/// The SVG text of every key image the plugin sent for `context`.
+fn images(sent: &[StreamDeckCommand], context: &str) -> Vec<String> {
+    use base64::Engine;
+    sent.iter()
+        .filter_map(|c| match c {
+            StreamDeckCommand::SetImage {
+                context: ctx,
+                payload,
+            } if ctx == context => payload.image.split_once("base64,").map(|(_, b64)| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .unwrap();
+                String::from_utf8(bytes).unwrap()
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn quick_profile_cycle_presses_go_there_and_back() {
+    let ep = endpoint();
+    // `lamzud --mock` re-links its radio after each profile switch, like
+    // the Maya X (0xA0 past the ~450 ms "asleep" rule, then link-ups).
+    let _agent = MockAgent::start(&ep);
+    let mut h = Harness::new(&ep);
+    h.stream_deck(appear(
+        ACTION_PROFILE,
+        "p",
+        json!({"selectedValues": [1, 2]}),
+    ));
+    h.until("mouse ready", |h| h.ready_stage().is_some()).await;
+    let start = profile_of(&ep);
+    assert_eq!(start, 1);
+
+    // Two presses before the first set is back: 1 -> 2 -> 1, not 2 twice.
+    h.stream_deck(key_down(ACTION_PROFILE, "p"));
+    assert!(h.plugin.set_in_flight());
+    h.stream_deck(key_down(ACTION_PROFILE, "p"));
+    match h.plugin.optimistic_world().view() {
+        MouseView::Ready(s) => assert_eq!(s.active_profile, 1),
+        other => panic!("{other:?}"),
+    }
+    // The key shows the pending target dimmed straight away.
+    assert!(
+        images(&h.sent, "p")
+            .iter()
+            .any(|svg| svg.contains(">P2<") && svg.contains(model::PENDING_FOOTER)),
+        "no pending image: {:?}",
+        images(&h.sent, "p")
+    );
+
+    h.until("both sets applied", |h| {
+        h.sets_ok == 2 && !h.plugin.set_in_flight()
+    })
+    .await;
+    assert_eq!(profile_of(&ep), 1);
+    h.until("key shows P1", |h| h.last_title("p") == Some("P1"))
+        .await;
+    assert!(
+        !h.sent
+            .iter()
+            .any(|c| matches!(c, StreamDeckCommand::ShowAlert { .. })),
+        "no alerts expected: {:?}",
+        h.sent
+    );
+    assert!(
+        !images(&h.sent, "p")
+            .iter()
+            .any(|svg| svg.contains("asleep")),
+        "the key never shows asleep"
+    );
 }

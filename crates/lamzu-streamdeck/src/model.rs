@@ -186,6 +186,56 @@ pub fn render(cfg: &ActionConfig, world: &World) -> Render {
     }
 }
 
+/// Footer of a key whose value is waiting for the mouse to confirm it.
+pub const PENDING_FOOTER: &str = "applying";
+
+/// `world` with the targets of `pending` sets (in the order they will be
+/// sent) applied to the mouse state: what keys show, and what a further
+/// press builds on, while those sets are in flight. Two quick presses of a
+/// profile cycle therefore go 1 -> 2 -> 1 instead of asking for 2 twice.
+pub fn optimistic<'a>(world: &World, pending: impl IntoIterator<Item = &'a Change>) -> World {
+    let mut world = world.clone();
+    let Some(state) = world.snapshot.as_mut().and_then(|s| s.state.as_mut()) else {
+        return world;
+    };
+    for change in pending {
+        match change {
+            Change::ActiveProfile(p) => {
+                state.active_profile = *p;
+                if let Some(stage) = state.active().map(|p| p.active_dpi_stage) {
+                    state.active_dpi_stage = stage;
+                }
+            }
+            Change::Setting(Setting::ActiveDpiStage(n)) => {
+                state.active_dpi_stage = *n;
+                let id = state.active_profile;
+                if let Some(p) = state.profiles.iter_mut().find(|p| p.id == id) {
+                    p.active_dpi_stage = *n;
+                }
+            }
+            Change::Setting(_) => {}
+        }
+    }
+    world
+}
+
+/// What a key shows while sets are in flight: the optimistic value,
+/// dimmed, where it differs from the confirmed one.
+pub fn render_pending(cfg: &ActionConfig, confirmed: &World, optimistic: &World) -> Render {
+    let target = render(cfg, optimistic);
+    if target == render(cfg, confirmed) {
+        return target;
+    }
+    match optimistic.view() {
+        MouseView::Ready(state) => Render {
+            title: String::new(),
+            image: dimmed_image(&value_text(cfg, state).replace('\n', " "), PENDING_FOOTER),
+            state: target.state,
+        },
+        _ => target,
+    }
+}
+
 /// What a key press should do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Press {
@@ -500,6 +550,59 @@ pub(crate) mod tests {
         assert!(svg.contains(">P2<") && svg.contains(">asleep<"));
         let r = render(&c, &world(Link::Asleep, None));
         assert!(crate::image::tests::decode(&r.image).contains(">--<"));
+    }
+
+    #[test]
+    fn cycle_presses_build_on_the_pending_target() {
+        let cycle = cfg(ACTION_PROFILE, json!({"selectedValues": [1, 2]}));
+        let confirmed = ready(1, 1);
+        let first = press(&cycle, &confirmed);
+        assert_eq!(first, Press::Set(Change::ActiveProfile(2)));
+        // While P2 is in flight, the next press goes back to 1, not 2 again.
+        let Press::Set(in_flight) = first else {
+            unreachable!()
+        };
+        let pending = optimistic(&confirmed, [&in_flight]);
+        let second = press(&cycle, &pending);
+        assert_eq!(second, Press::Set(Change::ActiveProfile(1)));
+        // And a third, with both pending, to 2 again.
+        let Press::Set(queued) = second else {
+            unreachable!()
+        };
+        let both = optimistic(&confirmed, [&in_flight, &queued]);
+        assert_eq!(press(&cycle, &both), Press::Set(Change::ActiveProfile(2)));
+
+        let dpi = cfg(ACTION_DPI, json!({}));
+        let stage2 = Change::Setting(Setting::ActiveDpiStage(2));
+        let pending = optimistic(&ready(1, 1), [&stage2]);
+        assert_eq!(press(&dpi, &pending), set_stage(3));
+    }
+
+    #[test]
+    fn pending_target_renders_dimmed() {
+        let cycle = cfg(ACTION_PROFILE, json!({}));
+        let confirmed = ready(1, 1);
+        let to2 = Change::ActiveProfile(2);
+        let pending = optimistic(&confirmed, [&to2]);
+        let r = render_pending(&cycle, &confirmed, &pending);
+        assert!(r.title.is_empty());
+        let svg = crate::image::tests::decode(&r.image);
+        assert!(
+            svg.contains(">P2<") && svg.contains(PENDING_FOOTER),
+            "{svg}"
+        );
+        // A key whose value does not change renders as usual.
+        let dpi = cfg(ACTION_DPI, json!({}));
+        assert_eq!(
+            render_pending(&dpi, &confirmed, &pending),
+            render(&dpi, &confirmed)
+        );
+        // Confirmed: back to normal.
+        let done = ready(2, 1);
+        assert_eq!(
+            render_pending(&cycle, &done, &optimistic(&done, [&to2])),
+            render(&cycle, &done)
+        );
     }
 
     #[test]
