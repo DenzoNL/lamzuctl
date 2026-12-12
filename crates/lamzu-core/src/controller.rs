@@ -1,10 +1,10 @@
 //! Device controller for communicating with Lamzu mice
 
-use anyhow::{Context, Result};
 use hidapi::HidApi;
 use std::ffi::CString;
 
 use crate::device::list_devices;
+use crate::error::{Error, Result};
 use crate::lock::DeviceLock;
 use crate::protocol::*;
 use crate::types::*;
@@ -21,7 +21,7 @@ pub struct DeviceController {
 impl DeviceController {
     /// Create a new device controller
     pub fn new() -> Result<Self> {
-        let api = HidApi::new().context("Failed to initialize HID API")?;
+        let api = HidApi::new()?;
         Ok(Self {
             api,
             device: None,
@@ -37,7 +37,7 @@ impl DeviceController {
         let devices = list_devices()?;
 
         if devices.is_empty() {
-            anyhow::bail!("No Lamzu devices found. Is your mouse connected?");
+            return Err(Error::NotFound);
         }
 
         // Connect to the first available device
@@ -46,12 +46,10 @@ impl DeviceController {
 
     /// Connect to a specific device by path
     pub fn connect_path(&mut self, path: &str) -> Result<()> {
-        let c_path = CString::new(path).context("Invalid path: contains null byte")?;
+        let c_path = CString::new(path)
+            .map_err(|_| Error::InvalidArgument("device path contains a NUL byte".into()))?;
 
-        let device = self
-            .api
-            .open_path(&c_path)
-            .context("Failed to open device at specified path")?;
+        let device = self.api.open_path(&c_path)?;
 
         self.device = Some(device);
         self.lock = Some(DeviceLock::for_device(path));
@@ -89,12 +87,12 @@ impl DeviceController {
 
         // Return the last response rather than erroring here, so the existing
         // per-command validation produces its usual error message.
-        last.context("Device not connected")
+        last.ok_or(Error::Disconnected)
     }
 
     /// One send/receive round trip.
     fn send_and_receive_once(&self, command: &[u8; 64], delay_ms: u32) -> Result<Vec<u8>> {
-        let device = self.device.as_ref().context("Device not connected")?;
+        let device = self.device.as_ref().ok_or(Error::Disconnected)?;
 
         // Serialize the whole round trip against other lamzuctl processes:
         // a read landing between another process's send and receive would
@@ -110,9 +108,7 @@ impl DeviceController {
         send_buf[0] = 0x00; // Report ID
         send_buf[1..65].copy_from_slice(command);
 
-        device
-            .send_feature_report(&send_buf)
-            .context("Failed to send feature report")?;
+        device.send_feature_report(&send_buf)?;
 
         // Give device time to process
         std::thread::sleep(std::time::Duration::from_millis(delay_ms as u64));
@@ -121,9 +117,7 @@ impl DeviceController {
         let mut recv_buf = [0u8; 65];
         recv_buf[0] = 0x00; // Report ID
 
-        let len = device
-            .get_feature_report(&mut recv_buf)
-            .context("Failed to get feature report")?;
+        let len = device.get_feature_report(&mut recv_buf)?;
 
         Ok(recv_buf[..len].to_vec())
     }
@@ -151,7 +145,7 @@ impl DeviceController {
     /// (profiles are 1-based). Profile 0 can also be a short transient while
     /// the device settles after a write (possibly from another process), so
     /// a zero reading is re-checked a few times before failing with
-    /// [`MouseNotResponding`].
+    /// [`Error::MouseAsleep`].
     pub fn active_profile(&self) -> Result<u8> {
         const ATTEMPTS: u32 = 3;
         for attempt in 1..=ATTEMPTS {
@@ -163,14 +157,14 @@ impl DeviceController {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        Err(anyhow::Error::new(MouseNotResponding))
+        Err(Error::MouseAsleep)
     }
 
     /// Check whether the mouse itself is answering (see [`Self::active_profile`]).
     pub fn is_mouse_responding(&self) -> Result<bool> {
         match self.active_profile() {
             Ok(_) => Ok(true),
-            Err(err) if err.is::<MouseNotResponding>() => Ok(false),
+            Err(Error::MouseAsleep) => Ok(false),
             Err(err) => Err(err),
         }
     }
@@ -621,8 +615,9 @@ impl DeviceController {
         let active_stage = self.get_active_dpi_stage(profile)?;
         let stages = self.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
 
-        stage_at(&stages, active_stage).ok_or_else(|| {
-            anyhow::anyhow!("Active DPI stage {} not found in stages list", active_stage)
+        stage_at(&stages, active_stage).ok_or_else(|| Error::BadResponse {
+            opcode: OP_GET_ACTIVE_DPI,
+            reason: format!("active DPI stage {active_stage} not found in stages list"),
         })
     }
 }

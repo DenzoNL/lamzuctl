@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use crate::error::{Error, Result};
 
 /// How long to wait for another process to release the device.
 ///
@@ -63,10 +63,7 @@ impl DeviceLock {
                 Ok(()) => return Ok(TransactionGuard { file: Some(file) }),
                 Err(TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
-                        anyhow::bail!(
-                            "timed out waiting for another process to release the device \
-                             (lock held for more than {LOCK_TIMEOUT:?})"
-                        );
+                        return Err(Error::LockTimeout);
                     }
                     std::thread::sleep(LOCK_RETRY_INTERVAL);
                 }

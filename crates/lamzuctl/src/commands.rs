@@ -264,14 +264,14 @@ pub mod get {
     /// Report whether the mouse itself is answering the dongle.
     ///
     /// Prints "Mouse: responding" and exits 0, or fails with
-    /// MouseNotResponding (exit code 2) so scripts can poll the state.
+    /// Error::MouseAsleep (exit code 2) so scripts can poll the state.
     pub fn status(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
         if controller.is_mouse_responding()? {
             println!("Mouse: responding");
             Ok(())
         } else {
-            Err(anyhow::Error::new(lamzu_core::MouseNotResponding))
+            Err(lamzu_core::Error::MouseAsleep.into())
         }
     }
 
@@ -327,7 +327,7 @@ pub mod get {
         if battery.percentage == 0 && !battery.charging {
             // All-zero is also what the dongle reports while the mouse is
             // asleep, or briefly while the device settles after a write from
-            // another process. Fail with MouseNotResponding when the mouse is
+            // another process. Fail with Error::MouseAsleep when the mouse is
             // unreachable; otherwise re-read to get past the transient.
             controller.active_profile()?;
             battery = controller.get_battery()?;

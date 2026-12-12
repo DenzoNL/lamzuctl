@@ -143,7 +143,7 @@ The plugin logs to `%TEMP%\lamzu-streamdeck.log` (rotated to `.log.old` at 1 MB)
 - The plugin polls device state every 15 seconds when actions are visible
 - Device communication uses HID feature reports on the control interface
 - A wireless receiver answers requests even when the mouse is asleep, but with all-zero data;
-  the library reports this as a `MouseNotResponding` error
+  the library reports this as `lamzu_core::Error::MouseAsleep`
 
 ## Reporting Issues
 

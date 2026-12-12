@@ -1,6 +1,6 @@
 //! Lamzu HID protocol constants and helpers
 
-use anyhow::Result;
+use crate::error::{Error, Result};
 
 // Device IDs
 pub(crate) const DEVICE_ID_DONGLE: u8 = 0x00;
@@ -59,10 +59,10 @@ pub(crate) fn validate_response(response: &[u8]) -> Result<()> {
 
     // Accept markers in range 0xA0-0xAF (160-175) as valid responses
     if !(0xA0..=0xAF).contains(&marker) {
-        anyhow::bail!(
-            "Device returned error response (expected 0xA0-0xAF, got 0x{:02X})",
-            marker
-        );
+        return Err(Error::BadResponse {
+            opcode: response.get(6).copied().unwrap_or(0),
+            reason: format!("error marker 0x{marker:02X} (expected 0xA0-0xAF)"),
+        });
     }
 
     Ok(())
@@ -70,13 +70,17 @@ pub(crate) fn validate_response(response: &[u8]) -> Result<()> {
 
 /// Get a byte from a response with bounds checking
 pub(crate) fn get_response_byte(response: &[u8], index: usize) -> Result<u8> {
-    response.get(index).copied().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Response too short: expected at least {} bytes, got {}",
-            index + 1,
-            response.len()
-        )
-    })
+    response
+        .get(index)
+        .copied()
+        .ok_or_else(|| Error::BadResponse {
+            opcode: response.get(6).copied().unwrap_or(0),
+            reason: format!(
+                "response too short: expected at least {} bytes, got {}",
+                index + 1,
+                response.len()
+            ),
+        })
 }
 
 /// Convert raw polling rate value to Hz

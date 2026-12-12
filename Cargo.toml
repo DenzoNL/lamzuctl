@@ -14,6 +14,7 @@ lamzu-core = { path = "crates/lamzu-core" }
 
 # Core
 hidapi = "2.6.7"
+thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

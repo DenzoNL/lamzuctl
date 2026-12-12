@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use lamzu_core::{
-    BatteryStatus, DEFAULT_DPI_STAGE_COUNT, DeviceController, DpiStage, MouseNotResponding,
+    BatteryStatus, DEFAULT_DPI_STAGE_COUNT, DeviceController, DpiStage, Error as CoreError,
 };
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -98,7 +98,9 @@ impl DeviceManager {
 
     /// Switch profile, then re-read state (DPI stages differ per profile)
     pub async fn set_profile(&mut self, selector: Option<String>, profile: u8) -> Result<()> {
-        let result = self.run(selector, move |c| c.set_profile(profile)).await;
+        let result = self
+            .run(selector, move |c| Ok(c.set_profile(profile)?))
+            .await;
         self.absorb(result)
     }
 
@@ -110,7 +112,7 @@ impl DeviceManager {
         stage: u8,
     ) -> Result<()> {
         let result = self
-            .run(selector, move |c| c.set_dpi_stage(profile, stage))
+            .run(selector, move |c| Ok(c.set_dpi_stage(profile, stage)?))
             .await;
         self.absorb(result)
     }
@@ -131,11 +133,12 @@ impl DeviceManager {
                 Ok(())
             }
             Err(e) => {
-                self.state.status = if e.downcast_ref::<MouseNotResponding>().is_some() {
-                    Status::MouseAsleep
-                } else {
-                    Status::Disconnected
-                };
+                self.state.status =
+                    if matches!(e.downcast_ref::<CoreError>(), Some(CoreError::MouseAsleep)) {
+                        Status::MouseAsleep
+                    } else {
+                        Status::Disconnected
+                    };
                 Err(e)
             }
         }
@@ -191,4 +194,5 @@ pub async fn list_devices() -> Result<Vec<lamzu_core::DeviceInfo>> {
     tokio::task::spawn_blocking(lamzu_core::list_devices)
         .await
         .context("device task panicked")?
+        .map_err(Into::into)
 }

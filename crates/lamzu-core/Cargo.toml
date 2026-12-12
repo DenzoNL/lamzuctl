@@ -13,7 +13,7 @@ serde = ["dep:serde"]
 
 [dependencies]
 hidapi.workspace = true
-anyhow.workspace = true
+thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [lints]

@@ -1,10 +1,10 @@
 //! Device discovery and selection
 
-use anyhow::{Context, Result};
 use hidapi::HidApi;
 
 use crate::controller::DeviceController;
 use crate::device_db::is_lamzu_vendor;
+use crate::error::{Error, Result};
 
 /// Information about a detected device
 #[derive(Debug, Clone)]
@@ -48,7 +48,7 @@ fn extract_interface_number(path: &str) -> Option<u8> {
 
 /// Enumerate all connected Lamzu devices (raw, unfiltered)
 pub(crate) fn list_devices_raw() -> Result<Vec<DeviceInfo>> {
-    let api = HidApi::new().context("Failed to initialize HID API")?;
+    let api = HidApi::new()?;
 
     let mut devices = Vec::new();
 
@@ -146,7 +146,7 @@ pub fn select_device<'a>(
     selector: Option<&str>,
 ) -> Result<&'a DeviceInfo> {
     if devices.is_empty() {
-        anyhow::bail!("No Lamzu devices found");
+        return Err(Error::NotFound);
     }
 
     match selector {
@@ -157,7 +157,10 @@ pub fn select_device<'a>(
                     .checked_sub(1)
                     .and_then(|i| devices.get(i))
                     .ok_or_else(|| {
-                        anyhow::anyhow!("Device index {} out of range (1-{})", idx, devices.len())
+                        Error::InvalidArgument(format!(
+                            "device index {idx} out of range (1-{})",
+                            devices.len()
+                        ))
                     });
             }
             // Try PID (hex)
@@ -177,7 +180,9 @@ pub fn select_device<'a>(
             }) {
                 return Ok(d);
             }
-            anyhow::bail!("No device matching '{}' found", sel);
+            Err(Error::InvalidArgument(format!(
+                "no device matching '{sel}' found"
+            )))
         }
         None => {
             // With multiple devices (e.g. wired + dongle), prefer the one that
