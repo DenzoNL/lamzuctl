@@ -88,7 +88,19 @@ crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-
 | No device | Re-enumerate on OS hotplug notification where available, otherwise every 5 s |
 
 - Enumeration is cached, and devices are re-enumerated only on error or hotplug.
-- If experiment E1 (§11) shows the mouse sends change events, polling drops to a battery read every 120 s, plus re-reads triggered by events.
+- **Push events (source-confirmed, pending hardware confirmation in E1).** The device sends 8-byte input reports (ID 4) on a second vendor interface: MI_01, usage page 0xFFA0. Commands stay on MI_02, usage page 0xFFFF. Event types:
+  - DPI changed (stage, X, Y)
+  - profile changed
+  - battery (percentage, charging)
+  - link (mouse asleep or back)
+  - lift-off
+  - polling rate
+  - performance mode
+- **If E1 confirms them, the agent becomes event-driven:**
+  - It holds a read handle on MI_01.
+  - It applies events directly to its `DeviceState`.
+  - It does a full re-read on "profile changed" and on "link back".
+  - The polling table above becomes a fallback, with a single slow health check every 120 s.
 
 ### 4.4 Transport [decided]
 
@@ -247,7 +259,7 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 
 | # | Question | How | Owner |
 |---|---|---|---|
-| E1 | Does the mouse send input reports (ID 4) when DPI, profile, charging or sleep state changes? | `cargo run -p lamzu-core --example listen`, then press the DPI button, switch profile, plug in the charger, and wait for sleep | Dennis, on hardware |
+| E1 | Confirm on hardware the push events (input report ID 4 on MI_01, usage page 0xFFA0) seen in the web app source. Which of DPI, profile, battery, link, LOD, polling and performance-mode events fire, and do they come through the dongle? | `cargo run -p lamzu-core --example listen`, then press the DPI button, switch profile, plug in the charger, and wait for sleep | Dennis, on hardware |
 | E2 | Does polling every 10 s delay the mouse's auto-sleep or measurably drain the battery? | Set sleep to 1 min, poll every 10 s, and time when it falls asleep. Compare with no polling. | Dennis |
 | E3 | Can `tray-icon` (KSNI on Linux) and gpui coexist, and can a plain agent show a tray icon on all 3 OSes? | A throwaway spike in `lamzud` | Claude |
 | E4 | Does gpui-kit's current release run on Wayland + NVIDIA and on Windows with DX11? Measure binary size and cold start. | A hello-window spike | Claude, plus a run on your Windows and Linux machines |
