@@ -13,7 +13,6 @@
 //! old unsynchronized behavior rather than refusing to run.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -53,11 +52,15 @@ impl DeviceLock {
     /// Fails only when another process holds the lock for longer than
     /// [`LOCK_TIMEOUT`].
     pub(crate) fn transaction(&self) -> Result<TransactionGuard<'_>> {
+        self.transaction_with_timeout(LOCK_TIMEOUT)
+    }
+
+    fn transaction_with_timeout(&self, timeout: Duration) -> Result<TransactionGuard<'_>> {
         let Some(file) = &self.file else {
             return Ok(TransactionGuard { file: None });
         };
 
-        let deadline = Instant::now() + LOCK_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(TransactionGuard { file: Some(file) }),
@@ -101,12 +104,21 @@ fn lock_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// 64-bit FNV-1a hash (stable across builds and platforms).
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    bytes.iter().fold(OFFSET_BASIS, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(PRIME)
+    })
+}
+
 fn open_lock_file(device_path: &str) -> std::io::Result<File> {
-    // DefaultHasher::new() uses fixed keys, so the name is stable across
-    // processes for the same device path.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    device_path.hash(&mut hasher);
-    let name = format!("lamzuctl-{:016x}.lock", hasher.finish());
+    // The name must be identical for every binary that may open the device
+    // (CLI, plugin, future agent), whatever compiler built it. std's
+    // DefaultHasher makes no such promise across Rust versions, so use a
+    // fixed, documented hash.
+    let name = format!("lamzuctl-{:016x}.lock", fnv1a_64(device_path.as_bytes()));
 
     OpenOptions::new()
         .create(true)
@@ -121,14 +133,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fnv1a_reference_values() {
+        // Published FNV-1a 64 test vectors.
+        assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
     fn lock_and_release() {
-        let lock = DeviceLock::for_device("/dev/test-lamzuctl-lock");
+        let lock = DeviceLock::for_device("/dev/test-lamzuctl-lock-release");
         {
             let _guard = lock.transaction().unwrap();
-            // A second lock in the same process on the same File handle
-            // would succeed anyway (file locks are per-process), so this
-            // only exercises the lock/unlock path.
         }
         let _guard = lock.transaction().unwrap();
+    }
+
+    #[test]
+    fn separate_handles_exclude_each_other() {
+        // File locks belong to the open file handle (LockFileEx on Windows,
+        // flock on Unix), not to the process: two handles on the same lock
+        // file exclude each other even within one process, which is what
+        // makes this test possible.
+        let path = "/dev/test-lamzuctl-lock-exclusive";
+        let first = DeviceLock::for_device(path);
+        let second = DeviceLock::for_device(path);
+        if first.file.is_none() {
+            return; // lock dir not writable here; the lock is a no-op
+        }
+
+        let guard = first.transaction().unwrap();
+        assert!(matches!(
+            second.transaction_with_timeout(Duration::from_millis(50)),
+            Err(Error::LockTimeout)
+        ));
+        drop(guard);
+        let _guard = second.transaction().unwrap();
     }
 }
