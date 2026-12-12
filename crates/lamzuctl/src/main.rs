@@ -169,13 +169,13 @@ enum SetCommands {
 
     /// Turn motion sync on or off
     MotionSync {
-        #[arg(value_parser = parse_toggle, value_name = "on|off")]
+        #[arg(value_parser = parse_toggle, action = clap::ArgAction::Set, value_name = "on|off")]
         state: bool,
     },
 
     /// Turn angle snapping on or off
     AngleSnap {
-        #[arg(value_parser = parse_toggle, value_name = "on|off")]
+        #[arg(value_parser = parse_toggle, action = clap::ArgAction::Set, value_name = "on|off")]
         state: bool,
     },
 
@@ -187,7 +187,7 @@ enum SetCommands {
 
     /// Turn ripple control on or off
     Ripple {
-        #[arg(value_parser = parse_toggle, value_name = "on|off")]
+        #[arg(value_parser = parse_toggle, action = clap::ArgAction::Set, value_name = "on|off")]
         state: bool,
     },
 
@@ -200,7 +200,7 @@ enum SetCommands {
     /// Turn 20K FPS on or off (on requires Competition mode)
     #[command(name = "20k-fps")]
     Fps20k {
-        #[arg(value_parser = parse_toggle, value_name = "on|off")]
+        #[arg(value_parser = parse_toggle, action = clap::ArgAction::Set, value_name = "on|off")]
         state: bool,
     },
 
@@ -212,7 +212,7 @@ enum SetCommands {
 
     /// Turn X/Y split on or off (off rewrites every stage with Y = X)
     XySplit {
-        #[arg(value_parser = parse_toggle, value_name = "on|off")]
+        #[arg(value_parser = parse_toggle, action = clap::ArgAction::Set, value_name = "on|off")]
         state: bool,
     },
 }
@@ -316,5 +316,38 @@ fn run() -> Result<()> {
             };
             commands::set::apply(device, profile, &setting)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn set_arguments_parse() {
+        for args in [
+            &["lamzuctl", "set", "motion-sync", "off", "--profile", "3"][..],
+            &["lamzuctl", "set", "angle-tune", "-10"],
+            &["lamzuctl", "set", "--profile", "3", "20k-fps", "on"],
+            &["lamzuctl", "set", "performance-mode", "high-speed"],
+            &["lamzuctl", "set", "dpi-stages", "400,800x400"],
+            &["lamzuctl", "get", "sleep"],
+        ] {
+            Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+        let Some(Commands::Set {
+            profile: Some(3),
+            setting: SetCommands::MotionSync { state: false },
+        }) = Cli::parse_from(["lamzuctl", "set", "motion-sync", "off", "--profile", "3"]).command
+        else {
+            panic!("motion-sync off --profile 3 parsed wrong");
+        };
+        assert!(Cli::try_parse_from(["lamzuctl", "set", "ripple", "maybe"]).is_err());
     }
 }
