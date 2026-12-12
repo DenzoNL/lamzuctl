@@ -156,7 +156,7 @@ impl<T: Transport> DeviceController<T> {
                 let mut recv_buf = [0u8; 65];
                 let len = transport.get_feature_report(&mut recv_buf)?;
                 let bytes = recv_buf[..len].to_vec();
-                trace.statuses.push(reply_status(&bytes));
+                trace.record(&bytes);
                 let asleep = is_mouse_asleep_reply(command, &bytes);
                 match classify_reply(command, bytes) {
                     Reply::Ready(response) => {
@@ -659,7 +659,9 @@ struct Trace {
     category: u8,
     opcode: u8,
     sends: u32,
-    statuses: Vec<u8>,
+    /// Status byte per read, with the category/opcode echo appended when
+    /// it does not match the command, e.g. `A1(01/80)`.
+    statuses: Vec<String>,
 }
 
 impl Trace {
@@ -679,9 +681,26 @@ impl Trace {
             .get_or_init(|| std::env::var("LAMZU_TRACE").is_ok_and(|v| !v.is_empty() && v != "0"))
     }
 
+    fn record(&mut self, reply: &[u8]) {
+        if !Self::enabled() {
+            return;
+        }
+        let status = reply_status(reply);
+        let echo = (
+            reply.get(LAYOUT.category).copied(),
+            reply.get(LAYOUT.opcode).copied(),
+        );
+        self.statuses.push(match echo {
+            (Some(c), Some(o)) if (c, o) != (self.category, self.opcode) => {
+                format!("{status:02X}({c:02X}/{o:02X})")
+            }
+            _ => format!("{status:02X}"),
+        });
+    }
+
     fn finish(&self, outcome: &str) {
         if Self::enabled() {
-            let statuses: Vec<String> = self.statuses.iter().map(|s| format!("{s:02X}")).collect();
+            let statuses = &self.statuses;
             eprintln!(
                 "lamzu-trace dev={:02X} cat={:02X} op={:02X} sends={} reads={} status=[{}] -> {}",
                 self.device,
