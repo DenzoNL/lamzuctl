@@ -348,3 +348,38 @@ fn stage_rows_add_remove_limits() {
     let undo = vm.undo(t).unwrap();
     assert!(matches!(&undo.change, Change::Setting(Setting::DpiStages(v)) if v.len() == 3));
 }
+
+#[test]
+fn quick_profile_switches_build_on_the_pending_target() {
+    let t = Instant::now();
+    let mut vm = ViewModel::new();
+    connected(&mut vm, Some(snapshot(Link::Connected)), Vec::new(), t);
+    // Two clicks on the profile control before the first is confirmed:
+    // 1 -> 2 -> 1, the second built on the pending 2.
+    let to2 = vm.request(Change::ActiveProfile(2), t).unwrap();
+    assert_eq!(vm.screen(t).unwrap().profiles.active, 2);
+    let to1 = vm.request(Change::ActiveProfile(1), t).unwrap();
+    assert_eq!(to1.change, Change::ActiveProfile(1));
+    assert_eq!(vm.screen(t).unwrap().profiles.active, 1);
+    // A click on the pending target itself writes nothing.
+    assert!(vm.request(Change::ActiveProfile(1), t).is_none());
+
+    // The agent answers the first switch at once; the new profile's
+    // sensor settings follow in its re-read after the radio settles, as
+    // our own write (no external-change highlight).
+    vm.on_event(ok(&vm, &to2), t);
+    assert_eq!(vm.screen(t).unwrap().profiles.active, 1);
+    let mut reread = vm.snapshot().unwrap().clone();
+    reread.state.as_mut().unwrap().sensor.debounce_ms = 9;
+    vm.on_event(changed(reread, Cause::Write, Some(7)), t);
+    vm.on_event(ok(&vm, &to1), t);
+    let s = vm.screen(t).unwrap();
+    assert_eq!(s.profiles.active, 1);
+    assert!(!s.read_only && s.banner.is_none());
+    assert!(matches!(
+        s.profiles.meta.status,
+        RowStatus::Confirmed { .. }
+    ));
+    assert!(!s.debounce.meta.highlight);
+    assert!(!vm.is_busy());
+}

@@ -45,6 +45,31 @@ pub enum Input {
     },
 }
 
+/// `set`s for the mouse, serialised: one in flight, plus the latest press
+/// that arrived meanwhile (an older queued press is replaced, so a key
+/// mashed faster than the mouse can switch sends only the final intent).
+#[derive(Debug, Default)]
+struct Sets {
+    /// The `set` the agent is working on: (key context, change).
+    in_flight: Option<(String, Change)>,
+    /// The next one to send when it finishes.
+    queued: Option<(String, Change)>,
+}
+
+impl Sets {
+    /// Changes not yet confirmed, in the order they apply.
+    fn pending(&self) -> impl Iterator<Item = &Change> {
+        self.in_flight
+            .iter()
+            .chain(self.queued.iter())
+            .map(|(_, change)| change)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.in_flight.is_none() && self.queued.is_none()
+    }
+}
+
 /// A visible key.
 #[derive(Debug, Clone)]
 struct Key {
@@ -69,6 +94,8 @@ pub struct Plugin {
     /// Global setting: where lamzuctl is installed
     install_path: Option<PathBuf>,
     last_launch: Option<Instant>,
+    /// Sets in flight / queued (the plugin follows the agent's one device).
+    sets: Sets,
 }
 
 impl Plugin {
@@ -93,12 +120,24 @@ impl Plugin {
             agent_visible: false,
             install_path: None,
             last_launch: None,
+            sets: Sets::default(),
         }
     }
 
     /// What the plugin currently knows.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// What the plugin knows with its pending sets applied: what keys show
+    /// and what presses build on.
+    pub fn optimistic_world(&self) -> World {
+        model::optimistic(&self.world, self.sets.pending())
+    }
+
+    /// Whether a `set` is in flight.
+    pub fn set_in_flight(&self) -> bool {
+        self.sets.in_flight.is_some()
     }
 
     /// Whether the agent is (or will be, on subscribe) told we're visible.
@@ -240,22 +279,19 @@ impl Plugin {
     }
 
     fn key_down(&mut self, context: &str, config: &ActionConfig) {
-        match model::press(config, &self.world) {
+        // Build on the pending target, not the last confirmed state.
+        match model::press(config, &self.optimistic_world()) {
             Press::Set(change) => {
-                let Some(client) = self.client.clone() else {
+                if self.client.is_none() {
                     return self.alert(context);
-                };
-                log(format!("Key {context}: set {change:?}"));
-                let inputs = self.inputs.clone();
-                let context = context.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    let result = client.set(None, None, change.clone());
-                    let _ = inputs.send(Input::SetDone {
-                        context,
-                        change,
-                        result,
-                    });
-                });
+                }
+                if self.sets.in_flight.is_some() {
+                    log(format!("Key {context}: set {change:?} queued"));
+                    self.sets.queued = Some((context.to_owned(), change));
+                } else {
+                    self.start_set(context.to_owned(), change);
+                }
+                self.changed();
             }
             Press::Refresh => {
                 let Some(client) = self.client.clone() else {
@@ -279,6 +315,24 @@ impl Plugin {
             }
             Press::Nothing => {}
         }
+    }
+
+    /// Send a `set`; its result comes back as [`Input::SetDone`].
+    fn start_set(&mut self, context: String, change: Change) {
+        let Some(client) = self.client.clone() else {
+            return self.alert(&context);
+        };
+        log(format!("Key {context}: set {change:?}"));
+        self.sets.in_flight = Some((context.clone(), change.clone()));
+        let inputs = self.inputs.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = client.set(None, None, change.clone());
+            let _ = inputs.send(Input::SetDone {
+                context,
+                change,
+                result,
+            });
+        });
     }
 
     fn open_releases(&self) {
@@ -368,6 +422,7 @@ impl Plugin {
     }
 
     fn set_done(&mut self, context: &str, change: &Change, result: Result<SetResult, ClientError>) {
+        self.sets.in_flight = None;
         match result {
             Ok(r) => {
                 log(format!(
@@ -375,10 +430,29 @@ impl Plugin {
                     r.applied
                 ));
                 self.apply_snapshot(r.snapshot);
-                self.changed();
             }
-            Err(e) => self.request_failed(context, &format!("set {change:?}"), &e),
+            Err(e) => {
+                // The agent rides out the re-link after a profile switch
+                // (its settle window), so an error here is a real one: the
+                // presses queued on top of it are dropped with it.
+                if let Some((queued, change)) = self.sets.queued.take() {
+                    log(format!("Key {queued}: queued set {change:?} dropped"));
+                }
+                self.request_failed(context, &format!("set {change:?}"), &e);
+            }
         }
+        // Send the latest press that came in meanwhile, unless the mouse is
+        // already there.
+        if let Some((queued, change)) = self.sets.queued.take() {
+            let already = match (&change, self.world.view()) {
+                (Change::ActiveProfile(p), MouseView::Ready(s)) => s.active_profile == *p,
+                _ => false,
+            };
+            if !already {
+                self.start_set(queued, change);
+            }
+        }
+        self.changed();
     }
 
     fn request_failed(&mut self, context: &str, what: &str, e: &ClientError) {
@@ -412,9 +486,10 @@ impl Plugin {
 
     /// The world changed: redraw keys and update open inspectors.
     fn changed(&mut self) {
+        let optimistic = (!self.sets.is_empty()).then(|| self.optimistic_world());
         let contexts: Vec<String> = self.keys.keys().cloned().collect();
         for context in &contexts {
-            self.render(context);
+            self.render_with(context, optimistic.as_ref());
         }
         let inspectors: Vec<String> = self.inspectors.keys().cloned().collect();
         for context in &inspectors {
@@ -424,10 +499,20 @@ impl Plugin {
 
     /// Redraw one key, sending only what changed since the last draw.
     fn render(&mut self, context: &str) {
+        let optimistic = (!self.sets.is_empty()).then(|| self.optimistic_world());
+        self.render_with(context, optimistic.as_ref());
+    }
+
+    /// [`Self::render`] with the optimistic world already computed (`None`
+    /// when no set is pending).
+    fn render_with(&mut self, context: &str, optimistic: Option<&World>) {
         let Some(key) = self.keys.get(context) else {
             return;
         };
-        let new = model::render(&key.config, &self.world);
+        let new = match optimistic {
+            Some(o) => model::render_pending(&key.config, &self.world, o),
+            None => model::render(&key.config, &self.world),
+        };
         let old = key.last.clone();
         if old.as_ref() == Some(&new) {
             return;
@@ -513,7 +598,7 @@ mod tests {
     use super::*;
     use crate::model::tests::{state, world};
     use crate::protocol::SettingsPayload;
-    use crate::settings::{ACTION_DPI, ACTION_STATUS};
+    use crate::settings::{ACTION_DPI, ACTION_PROFILE, ACTION_STATUS};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     /// A plugin whose agent endpoint never answers.
@@ -615,6 +700,80 @@ mod tests {
             c,
             StreamDeckCommand::OpenUrl { payload } if payload.url == launch::RELEASES_URL
         )));
+    }
+
+    fn alerts(cmds: &[StreamDeckCommand]) -> usize {
+        cmds.iter()
+            .filter(|c| matches!(c, StreamDeckCommand::ShowAlert { .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn queued_press_is_skipped_when_the_mouse_is_already_there() {
+        crate::log::redirect(std::env::temp_dir().join("lamzu-streamdeck-unit-test.log"));
+        let (mut p, mut out, _in) = plugin();
+        p.world = world(Link::Connected, Some(state(1, 1, &[400, 800])));
+        p.world.agent = AgentStatus::Connected;
+        p.handle(appear(
+            ACTION_PROFILE,
+            "k",
+            json!({"selectedValues": [1, 2]}),
+        ));
+        // P2 in flight, then a press back to P1 queued on top of it.
+        p.sets.in_flight = Some(("k".into(), Change::ActiveProfile(2)));
+        p.sets.queued = Some(("k".into(), Change::ActiveProfile(1)));
+        p.changed();
+        drain(&mut out);
+        // The agent answers P2 but another program already moved it to 1.
+        let snapshot = world(Link::Connected, Some(state(1, 1, &[400, 800])))
+            .snapshot
+            .unwrap();
+        p.handle(Input::SetDone {
+            context: "k".into(),
+            change: Change::ActiveProfile(2),
+            result: Ok(SetResult {
+                snapshot,
+                profile: Some(1),
+                applied: Some(Change::ActiveProfile(1)),
+            }),
+        });
+        assert!(p.sets.is_empty(), "{:?}", p.sets);
+        let cmds = drain(&mut out);
+        assert_eq!(alerts(&cmds), 0);
+        assert_eq!(
+            p.keys["k"].last.as_ref().unwrap(),
+            &model::render(&p.keys["k"].config, &p.world)
+        );
+        assert_eq!(p.keys["k"].last.as_ref().unwrap().title, "P1");
+    }
+
+    #[tokio::test]
+    async fn failed_set_alerts_once_and_drops_the_queue() {
+        crate::log::redirect(std::env::temp_dir().join("lamzu-streamdeck-unit-test.log"));
+        let (mut p, mut out, _in) = plugin();
+        p.world = world(Link::Connected, Some(state(1, 1, &[400, 800])));
+        p.world.agent = AgentStatus::Connected;
+        p.handle(appear(
+            ACTION_PROFILE,
+            "k",
+            json!({"selectedValues": [1, 2]}),
+        ));
+        p.sets.in_flight = Some(("k".into(), Change::ActiveProfile(2)));
+        p.sets.queued = Some(("k".into(), Change::ActiveProfile(1)));
+        drain(&mut out);
+        p.handle(Input::SetDone {
+            context: "k".into(),
+            change: Change::ActiveProfile(2),
+            result: Err(ClientError::Timeout),
+        });
+        assert!(p.sets.is_empty());
+        let cmds = drain(&mut out);
+        assert_eq!(alerts(&cmds), 1);
+        // Back to the confirmed profile, no longer dimmed.
+        assert_eq!(
+            p.keys["k"].last.as_ref().unwrap(),
+            &model::render(&p.keys["k"].config, &p.world)
+        );
     }
 
     #[test]

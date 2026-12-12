@@ -549,3 +549,109 @@ fn device_state_is_serde() {
     fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
     assert_serde::<crate::DeviceState>();
 }
+
+// ---------------------------------------------------------------------------
+// Settling after a profile switch (PROTOCOL.md §3.3, §6.2)
+// ---------------------------------------------------------------------------
+
+const PROFILE: Key = (M, CATEGORY_GENERAL, OP_GET_PROFILE, 0);
+
+/// Reads of 0xA0 that fit in `ms` at the 15 ms re-read interval.
+fn a0_reads(ms: u64) -> usize {
+    (ms / REREAD_INTERVAL.as_millis() as u64) as usize
+}
+
+/// Queue `n` copies of `reply`.
+fn queue_n(mut mock: MockTransport, n: usize, reply: &[u8]) -> MockTransport {
+    for _ in 0..n {
+        mock = mock.queue(reply.to_vec());
+    }
+    mock
+}
+
+/// A mock whose first read answers the set-profile write to `profile`,
+/// then `a0` reads of 0xA0 (the radio re-linking), then `reads_back` for
+/// every profile read.
+fn relinking(profile: u8, a0: usize, reads_back: u8) -> MockTransport {
+    let mock =
+        MockTransport::new().queue(response(M, CATEGORY_GENERAL, OP_SET_PROFILE, &[profile]));
+    queue_n(mock, a0, &asleep(PROFILE)).on(
+        PROFILE,
+        response(M, CATEGORY_GENERAL, OP_GET_PROFILE, &[reads_back]),
+    )
+}
+
+#[test]
+fn profile_switch_rides_out_a_second_of_a0() {
+    // ~1 s of 0xA0 is well past the ~450 ms "asleep" rule.
+    let a0 = a0_reads(1000);
+    assert!(a0 > NOT_READY_REREADS as usize);
+    let c = controller(relinking(2, a0, 2));
+    assert_eq!(c.set_active_profile(2).unwrap(), 2);
+    let t = c.transport().unwrap();
+    // One write, one read-back command: no resends.
+    assert_eq!(t.sends.get(), 2);
+    assert_eq!(t.reads.get(), 1 + a0 + 1);
+    // Still inside the window afterwards.
+    assert!(c.is_settling());
+}
+
+#[test]
+fn profile_switch_a0_past_the_deadline_is_asleep() {
+    let c = controller(
+        MockTransport::new()
+            .queue(response(M, CATEGORY_GENERAL, OP_SET_PROFILE, &[2]))
+            .on(PROFILE, asleep(PROFILE)),
+    );
+    assert!(matches!(c.set_active_profile(2), Err(Error::MouseAsleep)));
+    assert!(!c.is_settling());
+    // It kept re-reading for the whole window, not just ~450 ms.
+    let reads = c.transport().unwrap().reads.get();
+    let window = PROFILE_SWITCH_SETTLE.as_millis() as u64;
+    assert!(reads >= a0_reads(window - 100), "{reads} reads");
+}
+
+#[test]
+fn profile_switch_that_does_not_apply_fails_after_the_window() {
+    let c = controller(relinking(2, 0, 1));
+    assert!(matches!(
+        c.set_active_profile(2),
+        Err(Error::WriteNotApplied { .. })
+    ));
+}
+
+#[test]
+fn other_commands_in_the_window_get_the_same_grace() {
+    // Switch (10 reads of 0xA0), then a battery read while the radio
+    // re-links again for ~700 ms.
+    let mock = relinking(3, 10, 3).queue(response(M, CATEGORY_GENERAL, OP_GET_PROFILE, &[3]));
+    let mock = queue_n(mock, a0_reads(700), &asleep(BATTERY)).on(
+        BATTERY,
+        response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 80]),
+    );
+    let c = controller(mock);
+    c.set_active_profile(3).unwrap();
+    assert_eq!(c.get_battery().unwrap().percentage, 80);
+}
+
+#[test]
+fn link_up_settle_window_gives_grace() {
+    let mock = queue_n(MockTransport::new(), a0_reads(600), &asleep(BATTERY)).on(
+        BATTERY,
+        response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 64]),
+    );
+    let c = controller(mock);
+    // What lamzud's event thread does on `04 06 01`.
+    c.settle_handle().extend(crate::settle::LINK_UP_SETTLE);
+    assert_eq!(c.get_battery().unwrap().percentage, 64);
+}
+
+#[test]
+fn without_a_window_a0_is_still_asleep_at_450_ms() {
+    let mock = queue_n(MockTransport::new(), a0_reads(600), &asleep(BATTERY)).on(
+        BATTERY,
+        response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 64]),
+    );
+    let c = controller(mock);
+    assert!(matches!(c.get_battery(), Err(Error::MouseAsleep)));
+}

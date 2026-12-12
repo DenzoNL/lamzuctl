@@ -126,6 +126,15 @@ and the Stream Deck plugin don't link hidapi.
   - It applies events directly to its `DeviceState`.
   - It does a full re-read on "profile changed" and on "link back".
   - The polling table above becomes a fallback, with a single slow health check every 120 s.
+- **Settling after a profile switch [decided, HW 2026-12-12; PROTOCOL.md §3.3, §6.2].** A profile switch from the host makes the mouse re-link its radio: 0xA0 for 0 to ~1 s+, then `04 06 01` + `04 A5`, sometimes twice. The "asleep" rule above must not fire on that.
+  - A set-active-profile write opens a settle window of 2.5 s (`PROFILE_SWITCH_SETTLE`). Every `04 06 01` / `04 A5` opens or extends one too (`LINK_UP_SETTLE`, 2.5 s). The agent's event thread does this directly, so a read already in progress benefits.
+  - While the window runs, persistent 0xA0 on any target-2 command keeps being re-read every 15 ms. Only after the deadline does it mean "asleep".
+  - The profile read-back returns as soon as the new profile shows. The `set` reply carries the new profile at once, with that profile's cached DPI stages and polling rate. Its sensor settings, X/Y split and sleep time follow in one re-read, published as `state.changed` with `cause: write` and the writer's `origin_client`.
+  - Re-read triggers (link up, profile changed, 0xA5) are coalesced into one full re-read. It runs 1 s after the last trigger (`Timings::reread_coalesce`), and no more than 3 s after the first.
+  - Link-ups provoked by the agent's own switch (6 s window) cause no re-read beyond that one.
+  - A `04 06 00` inside a settle window is not believed. The coalesced re-read decides, and it still reports a mouse that really fell asleep once the window ends.
+  - Clients never see `asleep` or an error caused by settling.
+  - The Stream Deck plugin serialises its sets. A press while one is in flight builds on the pending target, so a cycle goes 1 → 2 → 1. Only the latest queued press is sent, and the pending value shows dimmed until confirmed.
 
 ### 4.4 Transport [decided]
 

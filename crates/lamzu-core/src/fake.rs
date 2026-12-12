@@ -8,12 +8,17 @@
 //! made to emit push events, which are read from the event handle returned
 //! by [`FakeMouse::events`].
 //!
+//! Like the real Maya X, a profile switch from the host makes it re-link
+//! its radio (PROTOCOL.md §3.3): mouse commands answer 0xA0 for a while
+//! ([`DEFAULT_RELINK_A0`] by default), then it emits `04 06 01` + `04 A5`,
+//! twice by default. See [`FakeMouse::set_relink`].
+//!
 //! Handles are cheap clones over shared state, so one can live in a device
 //! worker thread, one in an event thread and one in a test.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::controller::DeviceController;
 use crate::error::{Error, Result};
@@ -29,6 +34,25 @@ pub const FAKE_USB_IDS: (u16, u16) = (0x373E, 0x001E);
 
 /// Status the dongle answers mouse commands with while the mouse sleeps.
 const STATUS_NOT_READY: u8 = 0xA0;
+
+/// How long mouse commands answer 0xA0 after a profile switch (the real
+/// Maya X: 0 to ~1 s).
+pub const DEFAULT_RELINK_A0: Duration = Duration::from_millis(600);
+
+/// How many `04 06 01` + `04 A5` pairs the fake emits when a re-link ends
+/// (the real Maya X sends one or two).
+pub const DEFAULT_RELINK_LINK_UPS: u8 = 2;
+
+/// Re-read interval the 0xA0 window is measured in, for controllers that
+/// skip their waits (so the window ends after a fixed number of reads).
+const REREAD_INTERVAL: Duration = Duration::from_millis(15);
+
+/// A re-link in progress after a profile switch.
+struct Relink {
+    started: Instant,
+    /// Feature-report reads left before it ends.
+    reads_left: u64,
+}
 
 /// (category, read opcode, profile) -> data after the profile echo.
 type Registers = HashMap<(u8, u8, u8), Vec<u8>>;
@@ -50,6 +74,18 @@ struct Inner {
     write_delay: Duration,
     /// Acknowledge writes without storing them, so read-back fails.
     reject_writes: bool,
+    /// 0xA0 window after a profile switch (zero: no re-link).
+    relink_a0: Duration,
+    /// Link-up + identity pairs emitted when a re-link ends.
+    relink_link_ups: u8,
+    /// A profile write was just answered; the re-link starts with the next
+    /// command (the write itself is acknowledged with 0xA1, as on hardware).
+    relink_pending: bool,
+    relinking: Option<Relink>,
+    /// Whether the last command was sent to the mouse (target 2).
+    last_to_mouse: bool,
+    /// Commands received, by (target, category, opcode).
+    sent: HashMap<(u8, u8, u8), usize>,
 }
 
 struct Shared {
@@ -131,6 +167,12 @@ impl FakeMouse {
                     writes: 0,
                     write_delay: Duration::ZERO,
                     reject_writes: false,
+                    relink_a0: DEFAULT_RELINK_A0,
+                    relink_link_ups: DEFAULT_RELINK_LINK_UPS,
+                    relink_pending: false,
+                    relinking: None,
+                    last_to_mouse: false,
+                    sent: HashMap::new(),
                 }),
                 event_ready: Condvar::new(),
             }),
@@ -249,6 +291,64 @@ impl FakeMouse {
         self.lock().reject_writes = reject;
     }
 
+    /// Configure the re-link a profile switch causes: mouse commands answer
+    /// 0xA0 for `a0` (or, for a controller that skips its waits, for as many
+    /// 15 ms re-reads), then `link_ups` pairs of `04 06 01` + `04 A5` are
+    /// emitted. `Duration::ZERO` turns the re-link off. Defaults:
+    /// [`DEFAULT_RELINK_A0`], [`DEFAULT_RELINK_LINK_UPS`].
+    pub fn set_relink(&self, a0: Duration, link_ups: u8) {
+        let mut inner = self.lock();
+        inner.relink_a0 = a0;
+        inner.relink_link_ups = link_ups;
+    }
+
+    /// Whether a re-link after a profile switch is in progress.
+    pub fn is_relinking(&self) -> bool {
+        let mut inner = self.lock();
+        self.tick(&mut inner, false);
+        inner.relinking.is_some()
+    }
+
+    /// Advance a running re-link (`read`: a feature-report read happened);
+    /// when it is over, emit the link-up events. Returns whether it is still
+    /// running.
+    fn tick(&self, inner: &mut Inner, read: bool) -> bool {
+        let Some(relink) = &mut inner.relinking else {
+            return false;
+        };
+        if read {
+            relink.reads_left = relink.reads_left.saturating_sub(1);
+        }
+        if relink.reads_left > 0 && relink.started.elapsed() < inner.relink_a0 {
+            return true;
+        }
+        inner.relinking = None;
+        for _ in 0..inner.relink_link_ups {
+            self.push_event(inner, &[0x06, 0x01]);
+            self.push_event(inner, &[0xA5, 0x37, 0x3E]);
+        }
+        false
+    }
+
+    /// Time left in a running re-link.
+    fn relink_remaining(inner: &Inner) -> Option<Duration> {
+        inner
+            .relinking
+            .as_ref()
+            .map(|r| inner.relink_a0.saturating_sub(r.started.elapsed()))
+    }
+
+    /// Number of commands received for `target`, `category`, `opcode`
+    /// (e.g. `(2, 0, 0x81)`, the mouse firmware read, is sent once per full
+    /// state read).
+    pub fn sent_count(&self, target: u8, category: u8, opcode: u8) -> usize {
+        self.lock()
+            .sent
+            .get(&(target, category, opcode))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Number of write commands the fake has received.
     pub fn write_count(&self) -> usize {
         self.lock().writes
@@ -278,6 +378,7 @@ impl FakeMouse {
             }
             if category == CATEGORY_GENERAL && opcode == OP_SET_PROFILE {
                 inner.active_profile = cmd[7];
+                inner.relink_pending = !inner.relink_a0.is_zero();
             } else {
                 let profile = cmd[7];
                 let len = usize::from(cmd[4]).clamp(1, 58);
@@ -327,17 +428,33 @@ impl Transport for FakeMouse {
         }
         let mut cmd = data.to_vec();
         cmd.resize(65, 0);
+        if std::mem::take(&mut inner.relink_pending) {
+            let reads = inner.relink_a0.as_millis() / REREAD_INTERVAL.as_millis();
+            inner.relinking = Some(Relink {
+                started: Instant::now(),
+                reads_left: u64::try_from(reads).unwrap_or(u64::MAX).max(1),
+            });
+        }
+        inner.last_to_mouse = cmd[3] == DEVICE_ID_MOUSE;
+        *inner.sent.entry((cmd[3], cmd[5], cmd[6])).or_default() += 1;
         inner.last_reply = Self::answer(&mut inner, &cmd);
         Ok(())
     }
 
     fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
-        let inner = self.lock();
+        let mut inner = self.lock();
         if inner.unplugged {
             return Err(Error::Disconnected);
         }
-        let len = inner.last_reply.len().min(buf.len());
-        buf[..len].copy_from_slice(&inner.last_reply[..len]);
+        let mut reply = inner.last_reply.clone();
+        if inner.last_to_mouse && self.tick(&mut inner, true) {
+            // Re-linking: the dongle answers like for a sleeping mouse
+            // (0xA0, echo intact, zero payload).
+            reply[1] = STATUS_NOT_READY;
+            reply[7..].fill(0);
+        }
+        let len = reply.len().min(buf.len());
+        buf[..len].copy_from_slice(&reply[..len]);
         Ok(len)
     }
 
@@ -356,21 +473,38 @@ impl Transport for FakeEvents {
     }
 
     fn read_timeout(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize> {
-        let inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mouse = FakeMouse {
+            shared: self.shared.clone(),
+        };
+        let mut inner = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // A re-link that ran out while nobody was reading ends now.
+        mouse.tick(&mut inner, false);
         let wait = |inner: &Inner| !inner.unplugged && inner.events.is_empty();
-        let mut inner = if timeout_ms < 0 {
-            self.shared
+        // Wake up when a running re-link is due to end.
+        let relink_left = FakeMouse::relink_remaining(&inner);
+        let timeout = match (timeout_ms, relink_left) {
+            (t, None) if t < 0 => None,
+            (t, Some(left)) if t < 0 => Some(left),
+            (t, left) => {
+                let t = Duration::from_millis(t as u64);
+                Some(left.map_or(t, |l| l.min(t)))
+            }
+        };
+        inner = match timeout {
+            None => self
+                .shared
                 .event_ready
                 .wait_while(inner, |i| wait(i))
-                .unwrap_or_else(|e| e.into_inner())
-        } else {
-            let timeout = Duration::from_millis(timeout_ms as u64);
-            self.shared
-                .event_ready
-                .wait_timeout_while(inner, timeout, |i| wait(i))
-                .unwrap_or_else(|e| e.into_inner())
-                .0
+                .unwrap_or_else(|e| e.into_inner()),
+            Some(timeout) => {
+                self.shared
+                    .event_ready
+                    .wait_timeout_while(inner, timeout, |i| wait(i))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
         };
+        mouse.tick(&mut inner, false);
         if inner.unplugged {
             return Err(Error::Disconnected);
         }
@@ -475,5 +609,81 @@ mod tests {
             events.read_timeout(&mut buf, -1),
             Err(Error::Disconnected)
         ));
+    }
+
+    fn drain(events: &FakeEvents) -> Vec<DeviceEvent> {
+        let mut buf = [0u8; 9];
+        let mut seen = Vec::new();
+        while events.read_timeout(&mut buf, 0).unwrap() > 0 {
+            seen.push(DeviceEvent::parse(&buf).unwrap());
+        }
+        seen
+    }
+
+    #[test]
+    fn profile_switch_relinks_the_radio() {
+        let fake = FakeMouse::new();
+        let events = fake.events();
+        let c = fake.controller();
+        // The settling window rides out the 0xA0.
+        assert_eq!(c.set_active_profile(2).unwrap(), 2);
+        assert!(!fake.is_relinking());
+        let seen = drain(&events);
+        assert_eq!(
+            seen,
+            [
+                DeviceEvent::Link { connected: true },
+                DeviceEvent::LinkIdentity { vid: 0x373E },
+                DeviceEvent::Link { connected: true },
+                DeviceEvent::LinkIdentity { vid: 0x373E },
+            ]
+        );
+    }
+
+    #[test]
+    fn relink_a0_looks_asleep_without_a_window() {
+        let fake = FakeMouse::new();
+        let writer = fake.controller();
+        fake.set_relink(Duration::from_secs(5), 1);
+        writer.set_profile(1).unwrap_err();
+        // A second controller (another process) knows nothing about the
+        // switch: 0xA0 past ~450 ms reads as asleep.
+        let other = fake.controller();
+        assert!(fake.is_relinking());
+        assert!(matches!(other.get_battery(), Err(Error::MouseAsleep)));
+    }
+
+    #[test]
+    fn relink_ends_on_time_without_reads() {
+        let fake = FakeMouse::new();
+        fake.set_relink(Duration::from_millis(50), 1);
+        let events = fake.events();
+        // Write without reading back: the re-link starts with the next
+        // command and then runs on the clock alone.
+        let mut set_profile = [0u8; 65];
+        set_profile[3..8].copy_from_slice(&[DEVICE_ID_MOUSE, 1, 0, OP_SET_PROFILE, 2]);
+        fake.send_feature_report(&set_profile).unwrap();
+        let mut battery = [0u8; 65];
+        battery[3..7].copy_from_slice(&[DEVICE_ID_MOUSE, 2, 0, OP_GET_BATTERY]);
+        fake.send_feature_report(&battery).unwrap();
+        assert!(fake.is_relinking());
+        let mut buf = [0u8; 9];
+        assert_eq!(events.read_timeout(&mut buf, 1000).unwrap(), 9);
+        assert_eq!(
+            DeviceEvent::parse(&buf),
+            Some(DeviceEvent::Link { connected: true })
+        );
+        assert!(!fake.is_relinking());
+    }
+
+    #[test]
+    fn relink_can_be_turned_off() {
+        let fake = FakeMouse::new();
+        fake.set_relink(Duration::ZERO, 0);
+        let events = fake.events();
+        let c = fake.controller();
+        c.set_profile(2).unwrap();
+        assert!(!fake.is_relinking());
+        assert!(drain(&events).is_empty());
     }
 }

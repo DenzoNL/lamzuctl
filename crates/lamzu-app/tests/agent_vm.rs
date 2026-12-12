@@ -35,6 +35,7 @@ fn timings() -> Timings {
         visible: Duration::from_secs(120),
         asleep_probe: Duration::from_secs(120),
         discovery: Duration::from_millis(100),
+        reread_coalesce: Duration::from_millis(50),
     }
 }
 

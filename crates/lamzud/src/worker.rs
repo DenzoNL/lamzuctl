@@ -4,8 +4,17 @@
 //! Scheduling (SPEC §4.3, as amended by E1/E2):
 //! - Event-driven first: DPI, battery, LOD, polling and performance events
 //!   patch the cached state; `04 06 00` marks the mouse asleep; `04 06 01`
-//!   and "profile changed" trigger a full re-read; 0xA5 is ignored; losing
-//!   the event interface means the device is gone.
+//!   and "profile changed" trigger a full re-read; losing the event
+//!   interface means the device is gone.
+//! - Settling (PROTOCOL.md §3.3): a profile switch from the host makes the
+//!   mouse re-link its radio, answering 0xA0 for up to ~1 s and then
+//!   sending `04 06 01` + `04 A5`, sometimes twice. The controller rides
+//!   out the 0xA0 (its settle window, which the event thread also extends
+//!   on every link-up), a `04 06 00` inside the window is confirmed by a
+//!   re-read instead of believed, and re-read triggers (link-up, profile
+//!   changed, 0xA5) are coalesced into one re-read once they stop
+//!   arriving. Link-ups provoked by our own profile write cause no
+//!   re-read beyond that one.
 //! - Awake: a health read (battery + active profile) every 120 s.
 //! - Asleep: nothing, except a probe every 120 s in case an event was
 //!   missed.
@@ -18,7 +27,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use lamzu_core::{
-    DeviceController, DeviceEvent, DeviceState, Error, EventEffect, SettingEffect, Transport,
+    DeviceController, DeviceEvent, DeviceState, Error, EventEffect, LINK_UP_SETTLE, SettingEffect,
+    SettleHandle, Transport,
 };
 use lamzu_ipc::{Cause, Change, DeviceInfo, Link, RpcError, SetResult, Snapshot};
 
@@ -36,6 +46,10 @@ pub struct Timings {
     pub asleep_probe: Duration,
     /// Re-enumeration while no device is present.
     pub discovery: Duration,
+    /// Re-read triggers (link-up, profile changed, 0xA5) closer together
+    /// than this are coalesced into one re-read, done this long after the
+    /// last of them.
+    pub reread_coalesce: Duration,
 }
 
 impl Default for Timings {
@@ -45,6 +59,7 @@ impl Default for Timings {
             visible: Duration::from_secs(10),
             asleep_probe: Duration::from_secs(120),
             discovery: Duration::from_secs(5),
+            reread_coalesce: Duration::from_secs(1),
         }
     }
 }
@@ -90,10 +105,42 @@ struct Dev<C: Transport> {
     next_probe: Instant,
     /// When the last successful full read finished.
     last_full_read: Instant,
+    /// The controller's settle window (shared with the event thread).
+    settle: SettleHandle,
+    /// A coalesced re-read waiting for its triggers to stop.
+    reread: Option<PendingReread>,
+    /// Until when link-ups are the re-link our own profile write provoked.
+    own_switch_until: Option<Instant>,
+}
+
+impl<C: Transport> Dev<C> {
+    /// Whether the mouse may still be re-linking after a profile switch or
+    /// a link-up: 0xA0 and `04 06 00` do not mean "asleep" yet.
+    fn settling(&self) -> bool {
+        self.settle.is_settling() || self.own_switch_until.is_some_and(|t| Instant::now() < t)
+    }
+}
+
+/// A full re-read, deferred until re-read triggers stop arriving.
+struct PendingReread {
+    due: Instant,
+    /// When the first trigger arrived (caps how far later ones defer it).
+    first: Instant,
+    cause: Cause,
+    origin: Option<u64>,
 }
 
 /// A link-up this soon after a full read does not trigger another one.
 const LINK_UP_DEDUP: Duration = Duration::from_secs(3);
+
+/// Further triggers push a pending re-read back by at most this much in
+/// total, so a chatty device cannot starve it.
+const REREAD_MAX_DEFER: Duration = Duration::from_secs(3);
+
+/// After our own profile write, link-ups for this long are the re-link it
+/// provoked (seen on hardware up to 3.7 s later): they get no re-read
+/// beyond the one the write schedules.
+const OWN_SWITCH_RELINK: Duration = Duration::from_secs(6);
 
 impl<C: Transport> Drop for Dev<C> {
     fn drop(&mut self) {
@@ -169,11 +216,12 @@ impl<B: Backend> Worker<B> {
     }
 
     fn next_deadline(&self, dev: &Dev<B::Cmd>) -> Instant {
-        match dev.link {
+        let poll = match dev.link {
             Link::Connected if self.hub.any_visible() => dev.next_health.min(dev.next_visible),
             Link::Connected => dev.next_health,
             Link::Asleep | Link::Disconnected => dev.next_probe,
-        }
+        };
+        dev.reread.as_ref().map_or(poll, |r| poll.min(r.due))
     }
 
     // ------------------------------------------------------------------
@@ -197,8 +245,15 @@ impl<B: Backend> Worker<B> {
             opened.info.id
         );
         let stop = Arc::new(AtomicBool::new(false));
+        let settle = opened.controller.settle_handle();
         if let Some(events) = opened.events {
-            spawn_event_thread(events, generation, self.tx.clone(), stop.clone());
+            spawn_event_thread(
+                events,
+                generation,
+                self.tx.clone(),
+                stop.clone(),
+                settle.clone(),
+            );
         }
         let now = Instant::now();
         // Keep the last known values if the same device comes back.
@@ -220,6 +275,9 @@ impl<B: Backend> Worker<B> {
             next_probe: now + self.timings.asleep_probe,
             // Only consulted once the link is known to be up.
             last_full_read: now,
+            settle,
+            reread: None,
+            own_switch_until: None,
         });
         self.hub.publish_devices(vec![opened.info]);
         let _ = self.full_read(Cause::Poll, None);
@@ -307,9 +365,41 @@ impl<B: Backend> Worker<B> {
         }
     }
 
+    /// Schedule a full re-read once triggers stop arriving: the first
+    /// trigger schedules it [`Timings::reread_coalesce`] ahead, later ones
+    /// push it back (up to [`REREAD_MAX_DEFER`] after the first).
+    fn schedule_reread(&mut self, cause: Cause, origin: Option<u64>) {
+        let coalesce = self.timings.reread_coalesce;
+        let Some(dev) = &mut self.dev else { return };
+        let now = Instant::now();
+        match &mut dev.reread {
+            Some(r) => {
+                r.due = r.due.max((now + coalesce).min(r.first + REREAD_MAX_DEFER));
+                if cause == Cause::Write {
+                    r.cause = cause;
+                    r.origin = origin;
+                }
+                log::debug!("re-read trigger coalesced");
+            }
+            None => {
+                dev.reread = Some(PendingReread {
+                    due: now + coalesce,
+                    first: now,
+                    cause,
+                    origin,
+                });
+            }
+        }
+    }
+
     fn on_timer(&mut self) {
         let Some(dev) = &mut self.dev else { return };
         let now = Instant::now();
+        if let Some(r) = dev.reread.take_if(|r| now >= r.due) {
+            log::debug!("re-reading after re-read triggers settled");
+            let _ = self.full_read(r.cause, r.origin);
+            return;
+        }
         match dev.link {
             Link::Asleep | Link::Disconnected => {
                 dev.next_probe = now + self.timings.asleep_probe;
@@ -414,6 +504,7 @@ impl<B: Backend> Worker<B> {
             return;
         }
         log::debug!("event: {event:?}");
+        let is_identity = matches!(event, DeviceEvent::LinkIdentity { .. });
         let effect = match &mut dev.state {
             Some(state) => state.apply_event(&event),
             // Nothing to patch yet: any sign of life means "read".
@@ -433,18 +524,35 @@ impl<B: Backend> Worker<B> {
                 }
                 self.publish(Cause::Event, None);
             }
+            // `04 A5` comes with a link-up: it defers a pending re-read
+            // but does not start one.
+            EventEffect::Unchanged if is_identity && dev.reread.is_some() => {
+                self.schedule_reread(Cause::Event, None);
+            }
             EventEffect::Unchanged => {}
+            // Re-linking after a profile switch, not asleep: let a re-read
+            // (which rides out the settle window) decide.
+            EventEffect::LinkDown if dev.settling() => {
+                log::debug!("link-down while settling: confirming with a re-read");
+                self.schedule_reread(Cause::Event, None);
+            }
             EventEffect::LinkDown => self.mark_asleep(),
-            // The Maya X sends `04 06 01` twice on wake-up: skip the second
-            // re-read if the first just finished.
+            EventEffect::LinkUp | EventEffect::Reread if dev.reread.is_some() => {
+                self.schedule_reread(Cause::Event, None);
+            }
+            // The Maya X sends `04 06 01` twice on wake-up, and re-links
+            // (more link-ups) after our own profile write: skip re-reads the
+            // last one already covers.
             EventEffect::LinkUp
-                if dev.link == Link::Connected && dev.last_full_read.elapsed() < LINK_UP_DEDUP =>
+                if dev.link == Link::Connected
+                    && (dev.own_switch_until.is_some_and(|t| Instant::now() < t)
+                        || dev.last_full_read.elapsed() < LINK_UP_DEDUP) =>
             {
-                log::debug!("duplicate link-up ignored");
+                log::debug!("redundant link-up ignored");
             }
             EventEffect::LinkUp | EventEffect::Reread => {
-                log::info!("mouse back or profile changed: re-reading");
-                let _ = self.full_read(Cause::Event, None);
+                log::info!("mouse back or profile changed: re-reading once it settles");
+                self.schedule_reread(Cause::Event, None);
             }
         }
     }
@@ -462,10 +570,20 @@ impl<B: Backend> Worker<B> {
         match result {
             Ok((profile, applied)) => {
                 dev.link = Link::Connected;
+                let switched = matches!(change, Change::ActiveProfile(_));
+                if switched {
+                    dev.own_switch_until = Some(Instant::now() + OWN_SWITCH_RELINK);
+                }
                 if dev.state.is_none() {
                     self.full_read(Cause::Write, origin)?;
                 } else {
                     self.publish(Cause::Write, origin);
+                }
+                if switched {
+                    // The reply carries the new profile at once; the new
+                    // profile's sensor settings follow in one re-read once
+                    // the re-link it provokes is over.
+                    self.schedule_reread(Cause::Write, origin);
                 }
                 let dev = self
                     .dev
@@ -490,23 +608,19 @@ impl<B: Backend> Worker<B> {
         let ctl = &dev.ctl;
         match *change {
             Change::ActiveProfile(id) => {
-                ctl.set_profile(id)?;
-                let actual = ctl.get_profile()?;
+                // Rides out the re-link (0xA0) and fails with
+                // `WriteNotApplied` if another profile reads back.
+                let actual = ctl.set_active_profile(id)?;
                 if let Some(state) = &mut dev.state {
-                    // Everything below the profile bar belongs to the new
-                    // profile.
+                    // DPI stages, colours and polling of every profile are
+                    // cached; the active profile's sensor settings, X/Y
+                    // split and sleep time are re-read by the re-read the
+                    // caller schedules, so the reply does not wait for the
+                    // radio to settle.
                     state.active_profile = actual;
-                    state.set_profile_state(ctl.read_profile_state(actual)?);
-                    state.sensor = ctl.get_sensor_settings(actual)?;
-                    state.xy_split = ctl.get_xy_split(actual)?;
-                    state.sleep_time_s = ctl.get_sleep_time(actual)?;
-                }
-                if actual != id {
-                    return Err(Error::WriteNotApplied {
-                        setting: "active profile",
-                        expected: id.to_string(),
-                        actual: actual.to_string(),
-                    });
+                    if let Some(p) = state.profiles.iter().find(|p| p.id == actual) {
+                        state.active_dpi_stage = p.active_dpi_stage;
+                    }
                 }
                 Ok((actual, Change::ActiveProfile(actual)))
             }
@@ -536,6 +650,7 @@ fn spawn_event_thread<E: Transport + Send + 'static>(
     generation: u64,
     tx: Sender<WorkerMsg>,
     stop: Arc<AtomicBool>,
+    settle: SettleHandle,
 ) {
     let spawned = std::thread::Builder::new()
         .name("lamzud-events".into())
@@ -545,9 +660,21 @@ fn spawn_event_thread<E: Transport + Send + 'static>(
                 match events.read_timeout(&mut buf, 1000) {
                     Ok(0) => {}
                     Ok(n) => {
-                        if let Some(event) = DeviceEvent::parse(&buf[..n])
-                            && tx.send(WorkerMsg::Event(generation, event)).is_err()
-                        {
+                        let Some(event) = DeviceEvent::parse(&buf[..n]) else {
+                            continue;
+                        };
+                        // A link-up can be followed by another short 0xA0
+                        // window [HW]. Extend the settle window here, not in
+                        // the worker: the worker may be in the middle of a
+                        // read that is about to hit it.
+                        if matches!(
+                            event,
+                            DeviceEvent::Link { connected: true }
+                                | DeviceEvent::LinkIdentity { .. }
+                        ) {
+                            settle.extend(LINK_UP_SETTLE);
+                        }
+                        if tx.send(WorkerMsg::Event(generation, event)).is_err() {
                             return;
                         }
                     }
