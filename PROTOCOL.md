@@ -291,6 +291,34 @@ version (target 0, wireless), EID.
   → treated as `0.0.0.0` [SRC].
 - **Wake:** no wake command exists. Wait for `04 06 01` or a successful poll. [SRC]
 - **Pairing:** no pairing commands for 0x373E/0x37B0 devices; pairing exists only on VID 0x3554.
+- **Re-link after a host profile switch [HW, Maya X + 8K dongle, 2026-12-12]:** a *set active
+  profile* (§6.2) from the host makes the mouse re-link its 2.4 GHz connection. The write itself
+  is acknowledged with 0xA1. Then:
+  - For somewhere between 0 and ~1 s, target-2 commands answer **0xA0**: echo intact, zero
+    payload, indistinguishable from a sleeping mouse. Twice the window outlasted the ~450 ms
+    "asleep" rule (§2.3).
+  - Then the device sends `04 06 01` (link up) plus `04 A5` (identity), sometimes twice ~0.6 s
+    apart. A further short 0xA0 window (~0.5 s) can follow a link-up.
+  - Once, a link-up and another 0xA0 window came 3.7 s after a switch that had read back cleanly
+    at once.
+  - No `04 06 00` was seen around any switch.
+  - **Rule (lamzuctl):** after a profile write, and after every `04 06 01` / `04 A5`, treat
+    0xA0 as "settling" for 2.5 s: keep re-reading every 15 ms until the window ends, and only
+    then report the mouse asleep. Coalesce the link-up / identity events into one settings
+    re-read.
+
+  Trace (lamzud with `LAMZU_TRACE=1 --verbose`, before the settle rule; profile 2 → 1):
+
+  ```
+  op=05 (set profile)  reads=1  status=[A1]       -> ready
+  op=85 (get profile)  reads=31 status=[A0 x31]   -> "mouse asleep"  (~470 ms of 0xA0)
+  event: Link { connected: true }                 (+ 04 A5 LinkIdentity)
+  re-read: op=85 [A1], op=81 [A1], op=80 reads=31 [A0 x31] -> "mouse asleep" (still settling)
+  event: LinkIdentity; Link { connected: true }   (~0.6 s later)
+  re-read: all A1
+  next switch: op=05 [A1], op=85 [A1] at once ... Link { connected: true } 3.7 s later,
+               then op=80 [A0 x31] during the re-read it triggered
+  ```
 
 ---
 
@@ -421,6 +449,12 @@ Value 4 also switches the LOD decoder (section 8.1).
 - Request: `[3] = 0x02`, `[4] = 0x01`, `[6] = 0x05`, `[7]` = profile (**1-based**).
 - Response: `[7]` = new profile. Retried with `retrySetGet`.
 - Side effect in the app: full settings re-read, then 500 ms wait. Global.
+- **[HW] The switch re-links the radio** (§3.3): the write answers 0xA1, then target-2 commands
+  answer 0xA0 for 0 to ~1 s+, then `04 06 01` + `04 A5` arrive, sometimes twice. A read-back of
+  the profile (§6.1) right after the write must ride out that window rather than take the 0xA0
+  for sleep. `lamzu-core` (`set_active_profile`) opens a 2.5 s settle window, re-reads the
+  profile until the new one shows, and fails with "write not applied" only if another profile
+  still reads back when the window ends.
 
 ### 6.3 Profile count — **Conflict**
 
@@ -813,6 +847,9 @@ events (4). Reads first; writes only on a profile you can restore.
       (lamzuctl blocks it host-side.)
 - [ ] **LOD readback:** read raw codes for 0.7 / 1 / 2 mm.
 - [x] **Set-command echo:** a set reply is a full echo with 0xA1 (2.3, 2.5).
+- [x] **Profile switch re-link:** 0xA0 for 0 to ~1 s+, then `04 06 01` + `04 A5`, sometimes
+  twice (3.3, 6.2).
+- [ ] **Re-link bounds:** time the 0xA0 window over many switches. Does a `04 06 00` ever come?
 - [ ] **DPI button ID 0x14:** *get button* for ID 0x14 (read-only).
 - [x] **DPI colours on Maya X:** read and write work. Visible effect still unknown.
 - [ ] **Events on active-profile writes:** inactive-profile writes emit none; active profile untested.
