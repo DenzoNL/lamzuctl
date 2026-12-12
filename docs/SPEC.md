@@ -267,7 +267,16 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 
 ## 12. Visual design
 
-The direction is pending a choice between **A "Quiet instrument"** and **B "Spec sheet"**. The HTML mockups are in progress.
+**[decided] Direction: "Quiet instrument", with units inside the values** (the "A + B" variant in the mockup: https://claude.ai/artifact/ETV3Q8aaTy2Gej2unjpUiz).
+
+- **Header:** "Maya X" plus one muted line: link dot, connection, battery glyph and %, firmware. No field labels.
+- **Type:** Geist for the UI, Geist Mono with tabular numerals for every value. Units are inside the value with fixed decimals: "4000 Hz", "1.0 mm", "2 ms".
+- **Colour:** neutral warm greys, with an ink accent (in dark mode the accent inverts to near-white). The DPI LED swatches are the only colour.
+- **Layout:** sections are separated by hairlines, with a 560 px column, 28 px rows, a 4 px grid, and radius 6 on controls only.
+- **Icons:** Lucide at 16 px, stroke 1.5.
+- **Themes:** light and dark are both first-class and follow the OS. The owner prefers dark.
+- **Light tokens:** bg #FAFAF9, surface #FFFFFF, border #E7E5E4, text #1C1917, muted #78716C.
+- **Dark tokens:** bg #111110, surface #1A1A19, border #2A2A28, text #EDEDEC, muted #8F8D88.
 
 These apply to both directions:
 - Tokens live in one Rust module (`theme.rs`) and are mapped onto a custom gpui-kit theme.
