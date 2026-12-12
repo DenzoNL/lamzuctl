@@ -1,6 +1,6 @@
-[workspace]
+﻿[workspace]
 resolver = "3"
-members = ["crates/lamzu-core", "crates/lamzuctl", "crates/lamzu-streamdeck", "crates/lamzu-app", "crates/lamzud"]
+members = ["crates/lamzu-core", "crates/lamzu-ipc", "crates/lamzuctl", "crates/lamzu-streamdeck", "crates/lamzu-app", "crates/lamzud"]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/DenzoNL/lamzuctl"
 
 [workspace.dependencies]
 lamzu-core = { path = "crates/lamzu-core" }
+lamzu-ipc = { path = "crates/lamzu-ipc" }
 
 # Core
 hidapi = "2.6.7"

@@ -1,0 +1,37 @@
+[package]
+name = "lamzu-ipc"
+description = "IPC protocol (newline-delimited JSON-RPC 2.0) between the lamzuctl agent and its clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lamzu-core = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Named pipes on Windows, Unix domain sockets elsewhere (SPEC §4.4). Pinned:
+# the endpoint security setup depends on its listener options.
+interprocess = "=2.4.11"
+
+[target.'cfg(windows)'.dependencies]
+# Current user's SID for the pipe name and DACL (see `endpoint::win`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+widestring = "1"
+
+# Workspace lints, except `unsafe_code` is `deny` instead of `forbid` so the
+# one Win32 SID lookup can `#[allow(unsafe_code)]`.
+[lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
