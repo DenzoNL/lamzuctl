@@ -341,6 +341,21 @@ fn stale_then_valid_response_is_retried() {
 }
 
 #[test]
+fn setters_validate_ranges_before_sending() {
+    let c = controller(MockTransport::new());
+    for result in [
+        c.set_profile(0),
+        c.set_profile(DEFAULT_PROFILE_COUNT + 1),
+        c.set_dpi_stage(1, 0),
+        c.set_dpi_stage(1, 6),
+        c.set_dpi_stage(9, 1),
+    ] {
+        assert!(matches!(result, Err(Error::InvalidArgument(_))));
+    }
+    assert_eq!(c.transport().unwrap().sends.get(), 0);
+}
+
+#[test]
 fn not_connected() {
     let c = DeviceController::new().unwrap();
     assert!(matches!(c.get_battery(), Err(Error::Disconnected)));

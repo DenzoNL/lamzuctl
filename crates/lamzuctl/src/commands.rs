@@ -437,13 +437,7 @@ pub mod set {
 
         // Validate just the requested profile rather than enumerating every
         // profile, which costs a HID round trip per setting per profile.
-        if !(1..=lamzu_core::DEFAULT_PROFILE_COUNT).contains(&id) {
-            anyhow::bail!(
-                "Invalid profile ID: {}. Valid range is 1-{}",
-                id,
-                lamzu_core::DEFAULT_PROFILE_COUNT
-            );
-        }
+        lamzu_core::rules::check_profile(id)?;
 
         if !controller.get_profile_info(id)?.is_configured() {
             anyhow::bail!(

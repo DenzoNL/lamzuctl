@@ -561,6 +561,7 @@ impl<T: Transport> DeviceController<T> {
     /// # Errors
     /// Returns an error if the device rejects the command
     pub fn set_profile(&self, profile_id: u8) -> Result<()> {
+        crate::rules::check_profile(profile_id)?;
         // Based on official Lamzu software:
         // [2] = 0x02 (device ID)
         // [3] = 0x01 (payload length)
@@ -595,6 +596,8 @@ impl<T: Transport> DeviceController<T> {
     /// # Errors
     /// Returns an error if the device rejects the command
     pub fn set_dpi_stage(&self, profile_id: u8, stage: u8) -> Result<()> {
+        crate::rules::check_profile(profile_id)?;
+        crate::rules::check_dpi_stage(stage)?;
         let cmd = build_command(
             DEVICE_ID_MOUSE,
             0x02,

@@ -5,7 +5,8 @@
 //! CLI, a GUI and a background agent apply the same rules. Nothing here
 //! talks to a device.
 
-use crate::types::{DpiStage, PerformanceMode};
+use crate::error::{Error, Result};
+use crate::types::{DEFAULT_PROFILE_COUNT, DpiStage, PerformanceMode};
 
 /// Maximum number of DPI stages a profile can have (`DPIMaxStageNum` is 5
 /// for every model). The device's stage buffer has 6 slots; never write 6.
@@ -26,6 +27,31 @@ pub const ANGLE_TUNE_RANGE: std::ops::RangeInclusive<i8> = -30..=30;
 /// Default DPI values for stages 1..=6 when a stage is added (the last one
 /// is replaced by the model's max DPI).
 pub const DEFAULT_STAGE_DPI: [u16; 6] = [400, 800, 1600, 3200, 6400, 0];
+
+/// Check a 1-based profile number (1..=[`DEFAULT_PROFILE_COUNT`]).
+pub fn check_profile(profile_id: u8) -> Result<()> {
+    if (1..=DEFAULT_PROFILE_COUNT).contains(&profile_id) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "profile {profile_id} out of range (1-{DEFAULT_PROFILE_COUNT})"
+        )))
+    }
+}
+
+/// Check a 1-based DPI stage number (1..=[`MAX_DPI_STAGES`]).
+///
+/// Whether the stage is enabled on a given profile depends on that
+/// profile's stage count, which the caller has to check separately.
+pub fn check_dpi_stage(stage: u8) -> Result<()> {
+    if (1..=MAX_DPI_STAGES).contains(&stage) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "DPI stage {stage} out of range (1-{MAX_DPI_STAGES})"
+        )))
+    }
+}
 
 /// Raw polling-rate code for a rate in Hz (new protocol, VID 0x373E /
 /// 0x37B0). The original Atlantis (VID 0x3554) uses a different table.
@@ -114,6 +140,20 @@ pub fn normalize_dpi(dpi: u16, max_dpi: u16, step: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_and_stage_ranges() {
+        assert!(check_profile(0).is_err());
+        assert!(check_profile(1).is_ok());
+        assert!(check_profile(DEFAULT_PROFILE_COUNT).is_ok());
+        assert!(matches!(
+            check_profile(DEFAULT_PROFILE_COUNT + 1),
+            Err(Error::InvalidArgument(_))
+        ));
+        assert!(check_dpi_stage(0).is_err());
+        assert!(check_dpi_stage(5).is_ok());
+        assert!(check_dpi_stage(6).is_err());
+    }
 
     #[test]
     fn polling_codes() {

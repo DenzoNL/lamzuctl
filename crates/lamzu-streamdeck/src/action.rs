@@ -97,7 +97,15 @@ impl ActionInstance {
     pub fn next_cycle_value(&self, state: &DeviceState) -> Option<u8> {
         match self.settings.mode {
             ActionMode::Profile => {
-                let mut values = self.settings.selected_values.clone();
+                // Ignore profiles the core would reject (the property
+                // inspector still offers P1-P5).
+                let mut values: Vec<u8> = self
+                    .settings
+                    .selected_values
+                    .iter()
+                    .copied()
+                    .filter(|&p| lamzu_core::rules::check_profile(p).is_ok())
+                    .collect();
                 values.sort_unstable();
                 values.dedup();
                 values
