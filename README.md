@@ -17,7 +17,7 @@ A command-line tool and Stream Deck plugin for controlling Lamzu gaming mice on 
 ## Features
 
 ### Command-Line Tool (`lamzuctl`)
-- View and switch between profiles (1-5)
+- View and switch between profiles (1-3)
 - View and change DPI stages
 - Configure DPI values per stage
 - Monitor battery level and charging status
@@ -87,7 +87,7 @@ lamzuctl get status
 |------|---------|
 | 0 | Success |
 | 1 | Error (no device, invalid argument, HID failure, ...) |
-| 2 | Mouse not responding — asleep, powered off, or out of range. The dongle still answers in this state but reports zeros for every mouse-sourced value, so it is reported separately instead of being shown as "Battery: 0%". |
+| 2 | Mouse not responding — asleep, powered off, or out of range. The dongle still answers in this state, but only with a "not ready" status (0xA0) and no data, so it is reported separately instead of as an error or as "Battery: 0%". |
 
 ### Stream Deck
 
@@ -105,21 +105,36 @@ lamzuctl get status
 
 ### Build
 
+The repository is a Cargo workspace:
+
+| Crate | Path | Output |
+|-------|------|--------|
+| `lamzu-core` | `crates/lamzu-core` | Library: HID protocol, device discovery, device database |
+| `lamzuctl` | `crates/lamzuctl` | `lamzuctl` CLI binary |
+| `lamzu-streamdeck` | `crates/lamzu-streamdeck` | `lamzu-streamdeck` plugin binary (assets in `crates/lamzu-streamdeck/assets`) |
+
 ```bash
 # CLI only
-cargo build --release
+cargo build --release -p lamzuctl
 
-# Stream Deck plugin
-cargo build --release --features streamdeck --bin lamzu-streamdeck
+# Stream Deck plugin binary
+cargo build --release -p lamzu-streamdeck
 
 # Package Stream Deck plugin (release build; pass -Debug for a debug build)
-.\build-plugin.ps1
+.uild-plugin.ps1
 
 # Run tests
-cargo test --all-features
+cargo test --workspace --all-features
 ```
 
 The packaged plugin will be created as `io.github.denzonl.lamzuctl.streamDeckPlugin`.
+
+## Tracing HID status bytes
+
+Set `LAMZU_TRACE=1` to print every command's device/category/opcode, the
+status bytes read back and the outcome to stderr, e.g.
+`LAMZU_TRACE=1 lamzuctl info` (PowerShell: `$env:LAMZU_TRACE=1; lamzuctl info`).
+All `get`/`info`/`profiles` commands are read-only.
 
 ## Troubleshooting the Stream Deck plugin
 
@@ -134,8 +149,8 @@ The plugin logs to `%TEMP%\lamzu-streamdeck.log` (rotated to `.log.old` at 1 MB)
 - The HID protocol was reverse-engineered for interoperability purposes
 - The plugin polls device state every 15 seconds when actions are visible
 - Device communication uses HID feature reports on the control interface
-- A wireless receiver answers requests even when the mouse is asleep, but with all-zero data;
-  the library reports this as a `MouseNotResponding` error
+- A wireless receiver answers requests even when the mouse is asleep, but keeps reporting "not ready" (status 0xA0);
+  the library reports this as `lamzu_core::Error::MouseAsleep`
 
 ## Reporting Issues
 

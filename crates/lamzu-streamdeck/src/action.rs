@@ -36,7 +36,7 @@ impl ActionInstance {
     fn value_text(&self, state: &DeviceState) -> String {
         match self.settings.mode {
             ActionMode::Profile => format!("P{}", state.profile),
-            ActionMode::Dpi => lamzuctl::stage_at(&state.dpi_stages, state.dpi_stage)
+            ActionMode::Dpi => lamzu_core::stage_at(&state.dpi_stages, state.dpi_stage)
                 .map(|s| s.x.to_string())
                 .unwrap_or_else(|| format!("DPI{}", state.dpi_stage)),
             ActionMode::Battery => {
@@ -97,7 +97,15 @@ impl ActionInstance {
     pub fn next_cycle_value(&self, state: &DeviceState) -> Option<u8> {
         match self.settings.mode {
             ActionMode::Profile => {
-                let mut values = self.settings.selected_values.clone();
+                // Ignore profiles the core would reject (the property
+                // inspector still offers P1-P5).
+                let mut values: Vec<u8> = self
+                    .settings
+                    .selected_values
+                    .iter()
+                    .copied()
+                    .filter(|&p| lamzu_core::rules::check_profile(p).is_ok())
+                    .collect();
                 values.sort_unstable();
                 values.dedup();
                 values
@@ -124,7 +132,7 @@ impl ActionInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lamzuctl::DpiStage;
+    use lamzu_core::DpiStage;
 
     fn instance(mode: ActionMode, selected: &[u8], show_battery: bool) -> ActionInstance {
         ActionInstance::new(ActionSettings {

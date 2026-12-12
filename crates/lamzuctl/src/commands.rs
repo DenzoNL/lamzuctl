@@ -3,12 +3,12 @@
 use anyhow::Result;
 use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color, Table, presets::NOTHING};
-use lamzuctl::{DEFAULT_DPI_STAGE_COUNT, DeviceController};
+use lamzu_core::{DEFAULT_DPI_STAGE_COUNT, DeviceController};
 
 /// Connect to a device and return the controller
 pub fn connect_to_device(selector: Option<&str>) -> Result<DeviceController> {
-    let devices = lamzuctl::list_devices()?;
-    let device = lamzuctl::select_device(&devices, selector)?;
+    let devices = lamzu_core::list_devices()?;
+    let device = lamzu_core::select_device(&devices, selector)?;
 
     let mut controller = DeviceController::new()?;
     controller.connect_path(&device.path)?;
@@ -26,7 +26,7 @@ fn kv_table() -> Table {
 
 /// List all connected Lamzu devices
 pub fn list() -> Result<()> {
-    let devices = lamzuctl::list_devices()?;
+    let devices = lamzu_core::list_devices()?;
 
     if devices.is_empty() {
         println!("No Lamzu devices found.");
@@ -40,7 +40,7 @@ pub fn list() -> Result<()> {
     println!("Found {} Lamzu device(s):\n", devices.len());
 
     for (idx, device) in devices.iter().enumerate() {
-        let known_device = lamzuctl::lookup_device(device.vendor_id, device.product_id);
+        let known_device = lamzu_core::lookup_device(device.vendor_id, device.product_id);
 
         println!("Device {} (--device {}):", idx + 1, idx + 1);
 
@@ -92,7 +92,7 @@ pub fn list() -> Result<()> {
 }
 
 /// Format DPI value as string
-fn format_dpi(stage: &lamzuctl::DpiStage) -> String {
+fn format_dpi(stage: &lamzu_core::DpiStage) -> String {
     if stage.x == stage.y {
         format!("{}", stage.x)
     } else {
@@ -101,7 +101,7 @@ fn format_dpi(stage: &lamzuctl::DpiStage) -> String {
 }
 
 /// Convert RGB to comfy_table Color
-fn rgb_to_color(color: &lamzuctl::RgbColor) -> Color {
+fn rgb_to_color(color: &lamzu_core::RgbColor) -> Color {
     Color::Rgb {
         r: color.r,
         g: color.g,
@@ -111,20 +111,20 @@ fn rgb_to_color(color: &lamzuctl::RgbColor) -> Color {
 
 /// Show device info summary
 pub fn info(device_selector: Option<&str>) -> Result<()> {
-    let devices = lamzuctl::list_devices()?;
-    let device = lamzuctl::select_device(&devices, device_selector)?;
+    let devices = lamzu_core::list_devices()?;
+    let device = lamzu_core::select_device(&devices, device_selector)?;
     let device_name = device.product_string.as_deref().unwrap_or("Unknown");
 
     let mut controller = DeviceController::new()?;
     controller.connect_path(&device.path)?;
 
-    let profile = controller.active_profile()?;
+    let profile = controller.get_profile()?;
     let configured_profiles = controller.get_configured_profiles()?;
     let polling_rate = controller.get_polling_rate(profile)?;
     let battery = controller.get_battery()?;
     let active_stage = controller.get_active_dpi_stage(profile)?;
     let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-    let colors = controller.get_dpi_colors(profile)?;
+    let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
     let mouse_fw = controller.get_firmware_version()?;
     let dongle_fw = controller.get_dongle_firmware_version()?;
     let sensor = controller.get_sensor_settings(profile)?;
@@ -204,7 +204,7 @@ pub fn info(device_selector: Option<&str>) -> Result<()> {
 pub fn profiles(device_selector: Option<&str>) -> Result<()> {
     let controller = connect_to_device(device_selector)?;
 
-    let current_profile = controller.active_profile()?;
+    let current_profile = controller.get_profile()?;
     let profiles = controller.get_configured_profiles()?;
 
     println!("Profiles ({} configured):\n", profiles.len());
@@ -256,7 +256,7 @@ pub mod get {
 
     pub fn profile(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         println!("Profile: {}", profile);
         Ok(())
     }
@@ -264,20 +264,20 @@ pub mod get {
     /// Report whether the mouse itself is answering the dongle.
     ///
     /// Prints "Mouse: responding" and exits 0, or fails with
-    /// MouseNotResponding (exit code 2) so scripts can poll the state.
+    /// Error::MouseAsleep (exit code 2) so scripts can poll the state.
     pub fn status(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
         if controller.is_mouse_responding()? {
             println!("Mouse: responding");
             Ok(())
         } else {
-            Err(anyhow::Error::new(lamzuctl::MouseNotResponding))
+            Err(lamzu_core::Error::MouseAsleep.into())
         }
     }
 
     pub fn polling_rate(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let polling_rate = controller.get_polling_rate(profile)?;
         println!("Polling Rate: {} Hz", polling_rate);
         Ok(())
@@ -285,10 +285,10 @@ pub mod get {
 
     pub fn dpi(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let active_stage = controller.get_active_dpi_stage(profile)?;
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-        let colors = controller.get_dpi_colors(profile)?;
+        let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
 
         println!("DPI Configuration (Profile {}):\n", profile);
 
@@ -323,15 +323,7 @@ pub mod get {
 
     pub fn battery(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let mut battery = controller.get_battery()?;
-        if battery.percentage == 0 && !battery.charging {
-            // All-zero is also what the dongle reports while the mouse is
-            // asleep, or briefly while the device settles after a write from
-            // another process. Fail with MouseNotResponding when the mouse is
-            // unreachable; otherwise re-read to get past the transient.
-            controller.active_profile()?;
-            battery = controller.get_battery()?;
-        }
+        let battery = controller.get_battery()?;
         if battery.charging {
             println!("Battery: {}% (charging)", battery.percentage);
         } else {
@@ -342,8 +334,6 @@ pub mod get {
 
     pub fn firmware(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        // A sleeping mouse reads firmware 0.0.0.0; report that state instead.
-        controller.active_profile()?;
         let mouse_version = controller.get_firmware_version()?;
         let dongle_version = controller.get_dongle_firmware_version()?;
         println!("Mouse Firmware:  {}", mouse_version);
@@ -353,7 +343,7 @@ pub mod get {
 
     pub fn sensor(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let settings = controller.get_sensor_settings(profile)?;
 
         println!("Sensor Settings (Profile {}):\n", profile);
@@ -391,7 +381,7 @@ pub mod get {
 
     pub fn debounce(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let debounce = controller.get_debounce_time(profile)?;
         println!("Debounce: {} ms", debounce);
         Ok(())
@@ -399,7 +389,7 @@ pub mod get {
 
     pub fn lod(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let lod = controller.get_lod(profile)?;
         println!("LOD: {} mm", lod);
         Ok(())
@@ -407,7 +397,7 @@ pub mod get {
 
     pub fn motion_sync(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let enabled = controller.get_motion_sync(profile)?;
         println!("Motion Sync: {}", if enabled { "On" } else { "Off" });
         Ok(())
@@ -415,7 +405,7 @@ pub mod get {
 
     pub fn angle_snap(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let enabled = controller.get_angle_snap(profile)?;
         println!("Angle Snap: {}", if enabled { "On" } else { "Off" });
         Ok(())
@@ -423,7 +413,7 @@ pub mod get {
 
     pub fn angle_tune(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let value = controller.get_angle_tune(profile)?;
         println!("Angle Tune: {}°", value);
         Ok(())
@@ -431,7 +421,7 @@ pub mod get {
 
     pub fn performance_mode(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let mode = controller.get_performance_mode(profile)?;
         println!("Performance Mode: {}", mode);
         Ok(())
@@ -445,19 +435,9 @@ pub mod set {
     pub fn profile(device_selector: Option<&str>, id: u8) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
 
-        // A sleeping mouse would make every profile look unconfigured (and
-        // the write would be lost); report the state instead.
-        controller.active_profile()?;
-
         // Validate just the requested profile rather than enumerating every
         // profile, which costs a HID round trip per setting per profile.
-        if !(1..=lamzuctl::DEFAULT_PROFILE_COUNT).contains(&id) {
-            anyhow::bail!(
-                "Invalid profile ID: {}. Valid range is 1-{}",
-                id,
-                lamzuctl::DEFAULT_PROFILE_COUNT
-            );
-        }
+        lamzu_core::rules::check_profile(id)?;
 
         if !controller.get_profile_info(id)?.is_configured() {
             anyhow::bail!(
@@ -475,7 +455,7 @@ pub mod set {
 
     pub fn dpi(device_selector: Option<&str>, value: u16) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
         let max_stage = dpi_stages.len() as u16;
 
@@ -502,7 +482,7 @@ pub mod set {
         };
 
         controller.set_dpi_stage(profile, stage)?;
-        match lamzuctl::stage_at(&dpi_stages, stage) {
+        match lamzu_core::stage_at(&dpi_stages, stage) {
             Some(dpi) => println!("DPI stage set to {stage} ({} DPI)", format_dpi(&dpi)),
             None => println!("DPI stage set to {stage}"),
         }

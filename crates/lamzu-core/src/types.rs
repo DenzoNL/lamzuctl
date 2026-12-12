@@ -1,35 +1,21 @@
 //! Data structures for lamzuctl
 
-/// Default number of profiles on Lamzu mice
-pub const DEFAULT_PROFILE_COUNT: u8 = 5;
+/// Number of onboard profiles.
+///
+/// The official web app exposes 3 profiles for every VID 0x373E / 0x37B0
+/// model (4 only for the original Atlantis, which we do not support).
+/// Earlier versions of this crate assumed 5. Pending hardware verification
+/// of what profiles 4 and 5 return.
+pub const DEFAULT_PROFILE_COUNT: u8 = 3;
 
-/// Default number of DPI stages per profile on Lamzu mice
+/// Number of DPI stage slots requested when reading the stage table.
+///
+/// The web app always asks for 6; the reply's count byte says how many are
+/// in use (at most [`crate::rules::MAX_DPI_STAGES`] = 5).
 pub const DEFAULT_DPI_STAGE_COUNT: u8 = 6;
 
-/// Error for when the wireless mouse is not answering the dongle.
-///
-/// The dongle keeps acknowledging HID commands while the mouse is asleep,
-/// powered off, or out of range — but every mouse-sourced value reads zero
-/// (battery 0%, profile 0, firmware 0.0.0.0). Rather than passing those
-/// zeros off as real data, commands fail with this error so callers can tell
-/// "mouse asleep" apart from "battery genuinely empty". The CLI maps it to
-/// exit code 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MouseNotResponding;
-
-impl std::fmt::Display for MouseNotResponding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "mouse is not responding (asleep, powered off, or out of range); move it to wake it"
-        )
-    }
-}
-
-impl std::error::Error for MouseNotResponding {}
-
 /// Battery status information
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BatteryStatus {
     /// Battery percentage (0-100)
@@ -39,7 +25,7 @@ pub struct BatteryStatus {
 }
 
 /// DPI stage configuration
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpiStage {
     /// X-axis DPI value
@@ -83,8 +69,9 @@ impl std::fmt::Display for RgbColor {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum PerformanceMode {
-    /// High-Speed Mode - standard performance, lower power consumption
-    /// Cannot be used with 2K/4K/8K polling rates
+    /// High-Speed Mode - standard performance, lower power consumption.
+    /// (The app has an unused hint that it cannot be combined with 2K/4K/8K
+    /// polling; no such rule is enforced anywhere. Unverified.)
     HighSpeed,
     /// Competition Mode - maximum performance, higher power consumption
     Competition,
@@ -100,7 +87,7 @@ impl std::fmt::Display for PerformanceMode {
 }
 
 /// Firmware version information
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FirmwareVersion {
     pub major: u8,
@@ -120,14 +107,14 @@ impl std::fmt::Display for FirmwareVersion {
 }
 
 /// Sensor settings that can be queried from the device
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SensorSettings {
     /// Motion sync enabled (synchronizes sensor polling with USB polling)
     pub motion_sync: bool,
     /// Angle snapping enabled (straightens diagonal movements)
     pub angle_snap: bool,
-    /// Angle tuning value (-128 to 127, adjusts sensor angle)
+    /// Angle tuning value in degrees (-30..=30 in the official app)
     pub angle_tune: i8,
     /// Ripple control enabled (reduces jitter at low speeds)
     pub ripple_control: bool,

@@ -10,8 +10,8 @@
 //!   plugin's event loop.
 
 use anyhow::{Context, Result, anyhow};
-use lamzuctl::{
-    BatteryStatus, DEFAULT_DPI_STAGE_COUNT, DeviceController, DpiStage, MouseNotResponding,
+use lamzu_core::{
+    BatteryStatus, DEFAULT_DPI_STAGE_COUNT, DeviceController, DpiStage, Error as CoreError,
 };
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -98,7 +98,9 @@ impl DeviceManager {
 
     /// Switch profile, then re-read state (DPI stages differ per profile)
     pub async fn set_profile(&mut self, selector: Option<String>, profile: u8) -> Result<()> {
-        let result = self.run(selector, move |c| c.set_profile(profile)).await;
+        let result = self
+            .run(selector, move |c| Ok(c.set_profile(profile)?))
+            .await;
         self.absorb(result)
     }
 
@@ -110,7 +112,7 @@ impl DeviceManager {
         stage: u8,
     ) -> Result<()> {
         let result = self
-            .run(selector, move |c| c.set_dpi_stage(profile, stage))
+            .run(selector, move |c| Ok(c.set_dpi_stage(profile, stage)?))
             .await;
         self.absorb(result)
     }
@@ -131,11 +133,12 @@ impl DeviceManager {
                 Ok(())
             }
             Err(e) => {
-                self.state.status = if e.downcast_ref::<MouseNotResponding>().is_some() {
-                    Status::MouseAsleep
-                } else {
-                    Status::Disconnected
-                };
+                self.state.status =
+                    if matches!(e.downcast_ref::<CoreError>(), Some(CoreError::MouseAsleep)) {
+                        Status::MouseAsleep
+                    } else {
+                        Status::Disconnected
+                    };
                 Err(e)
             }
         }
@@ -159,14 +162,14 @@ impl DeviceManager {
                 }
             };
 
-            let devices = lamzuctl::list_devices()?;
-            let device = lamzuctl::select_device(&devices, selector.as_deref())?;
+            let devices = lamzu_core::list_devices()?;
+            let device = lamzu_core::select_device(&devices, selector.as_deref())?;
             let mut controller = DeviceController::new()?;
             controller.connect_path(&device.path)?;
 
             op(&controller)?;
 
-            let profile = controller.active_profile()?;
+            let profile = controller.get_profile()?;
             Ok(Reading {
                 device_name: device
                     .product_string
@@ -187,8 +190,9 @@ impl DeviceManager {
 }
 
 /// List devices for the Property Inspector's device dropdown
-pub async fn list_devices() -> Result<Vec<lamzuctl::DeviceInfo>> {
-    tokio::task::spawn_blocking(lamzuctl::list_devices)
+pub async fn list_devices() -> Result<Vec<lamzu_core::DeviceInfo>> {
+    tokio::task::spawn_blocking(lamzu_core::list_devices)
         .await
         .context("device task panicked")?
+        .map_err(Into::into)
 }

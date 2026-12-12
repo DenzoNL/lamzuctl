@@ -10,10 +10,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Run from the workspace root regardless of the caller's directory
+Set-Location $PSScriptRoot
+
+# Stream Deck manifest, icons and property inspector
+$assetsDir = "crates/lamzu-streamdeck/assets"
+
 Write-Host "Building Lamzu Stream Deck Plugin..." -ForegroundColor Cyan
 
 # Build the binary
-$buildArgs = @("build", "--features", "streamdeck", "--bin", "lamzu-streamdeck")
+$buildArgs = @("build", "-p", "lamzu-streamdeck")
 if ($Debug) {
     $targetDir = "target/debug"
 } else {
@@ -47,15 +53,15 @@ Copy-Item "$targetDir/lamzu-streamdeck.exe" "$pluginDir/bin/"
 
 # Copy manifest
 Write-Host "Copying manifest and resources..." -ForegroundColor Yellow
-Copy-Item "streamdeck/manifest.json" "$pluginDir/"
+Copy-Item "$assetsDir/manifest.json" "$pluginDir/"
 
 # Copy icons (if they exist)
-if (Test-Path "streamdeck/icons/*") {
-    Copy-Item "streamdeck/icons/*" "$pluginDir/icons/"
+if (Test-Path "$assetsDir/icons/*") {
+    Copy-Item "$assetsDir/icons/*" "$pluginDir/icons/"
 }
 
 # Copy property inspector
-Copy-Item "streamdeck/property-inspector/*" "$pluginDir/property-inspector/"
+Copy-Item "$assetsDir/property-inspector/*" "$pluginDir/property-inspector/"
 
 Write-Host ""
 Write-Host "Plugin built successfully!" -ForegroundColor Green

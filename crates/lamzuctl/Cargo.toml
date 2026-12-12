@@ -1,0 +1,22 @@
+[package]
+name = "lamzuctl"
+description = "Command-line control utility for Lamzu gaming mice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "lamzuctl"
+path = "src/main.rs"
+
+[dependencies]
+lamzu-core.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+colored.workspace = true
+comfy-table.workspace = true
+
+[lints]
+workspace = true
