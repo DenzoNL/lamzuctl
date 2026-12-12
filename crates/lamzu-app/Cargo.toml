@@ -1,0 +1,22 @@
+[package]
+name = "lamzu-app"
+description = "lamzuctl desktop app (gpui + gpui-kit). SPIKE E4: static main screen, fake data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "lamzu-app"
+path = "src/main.rs"
+
+[dependencies]
+# SPEC §14: pinned exactly, upgraded on purpose.
+# gpui-kit 0.13.0 itself pins gpui-pre / gpui-pre-platform / gpui-pre-macros =0.3.16
+# (Longbridge's snapshot of Zed's gpui), NOT the official `gpui` 0.3.0 crate.
+gpui-kit = "=0.13.0"
+
+[lints]
+workspace = true
