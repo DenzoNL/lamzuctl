@@ -183,6 +183,29 @@ impl<T: Transport> DeviceController<T> {
         })
     }
 
+    /// Send a raw **read** command (opcode bit 7 set) and return the full
+    /// hidapi reply buffer (report ID at `[0]`, status at `[1]`).
+    ///
+    /// For diagnostics and capturing fixtures. Writes are refused with
+    /// [`Error::Unsupported`].
+    pub fn read_raw(
+        &self,
+        device_id: u8,
+        len: u8,
+        category: u8,
+        opcode: u8,
+        params: &[u8],
+    ) -> Result<Vec<u8>> {
+        if opcode & 0x80 == 0 {
+            return Err(Error::Unsupported("read_raw only sends read commands"));
+        }
+        if params.len() > 58 {
+            return Err(Error::InvalidArgument("too many parameters".into()));
+        }
+        let cmd = build_command(device_id, len, category, opcode, params);
+        Ok(self.send_and_receive(&cmd)?.into_bytes())
+    }
+
     // ========================================================================
     // High-level read commands
     // ========================================================================

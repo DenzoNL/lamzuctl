@@ -393,6 +393,11 @@ impl Response {
             })
     }
 
+    /// The whole reply buffer.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     /// Data from `index` (relative to the data start) to the end.
     pub(crate) fn data_from(&self, index: usize) -> &[u8] {
         self.bytes.get(LAYOUT.data + index..).unwrap_or_default()
