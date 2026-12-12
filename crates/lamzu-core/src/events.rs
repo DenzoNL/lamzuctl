@@ -7,9 +7,8 @@
 //! hidraw node also delivers the other report IDs of that interface (media
 //! keys etc.), so anything not starting with 0x04 is ignored.
 //!
-//! Layouts follow the official web app's input-report handler. No event
-//! needs to be enabled first; whether the firmware sends events while no
-//! host listener is open is unknown.
+//! Layouts follow the official web app's input-report handler and are
+//! confirmed on a Maya X with its 8K dongle: no enable command is needed.
 
 use crate::protocol::polling_rate_to_hz;
 use crate::rules::decode_lod;
@@ -42,8 +41,9 @@ pub enum DeviceEvent {
         charging: bool,
     },
     /// Wireless link state (type 0x06): `false` when the mouse went to
-    /// sleep / out of range, `true` when it is back. The official app does
-    /// not re-read anything on reconnect.
+    /// sleep / out of range or its cable was plugged in, `true` when it is
+    /// back. Link-up can arrive twice in a row; treat it as a state, not as
+    /// a toggle. The official app does not re-read anything on reconnect.
     Link {
         /// Whether the mouse is connected.
         connected: bool,
@@ -64,6 +64,13 @@ pub enum DeviceEvent {
         mode: PerformanceMode,
         /// 20K FPS state.
         extreme_20k_fps: bool,
+    },
+    /// Sent after every link-up (type 0xA5) with the mouse's USB vendor ID
+    /// (0x373E on a Maya X). Informational; the official app treats
+    /// `A5 01 01` as a disconnect only on the Orcus V2.
+    LinkIdentity {
+        /// Vendor ID reported by the mouse.
+        vid: u16,
     },
     /// An event type this library does not know yet.
     Unknown {
@@ -112,6 +119,7 @@ impl DeviceEvent {
                 },
                 extreme_20k_fps: at(1) == 1,
             },
+            0xA5 => Self::LinkIdentity { vid: be(0) },
             kind => Self::Unknown {
                 kind,
                 payload: payload.to_vec(),
@@ -124,6 +132,44 @@ impl DeviceEvent {
 mod tests {
     use super::*;
 
+    /// Reports captured from a Maya X with its 8K dongle (FFA0:0001).
+    const CAPTURED: &[[u8; 9]] = &[
+        [0x04, 0x01, 0x01, 0x06, 0x40, 0x06, 0x40, 0x00, 0x00],
+        [0x04, 0x01, 0x02, 0x0c, 0x80, 0x0c, 0x80, 0x00, 0x00],
+        [0x04, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x04, 0xa5, 0x37, 0x3e, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x04, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x04, 0x03, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ];
+
+    #[test]
+    fn golden_events() {
+        let parsed: Vec<_> = CAPTURED
+            .iter()
+            .map(|r| DeviceEvent::parse(r).unwrap())
+            .collect();
+        assert_eq!(
+            parsed,
+            [
+                DeviceEvent::DpiChanged {
+                    stage: 1,
+                    dpi: DpiStage { x: 1600, y: 1600 }
+                },
+                DeviceEvent::DpiChanged {
+                    stage: 2,
+                    dpi: DpiStage { x: 3200, y: 3200 }
+                },
+                DeviceEvent::Link { connected: true },
+                DeviceEvent::LinkIdentity { vid: 0x373E },
+                DeviceEvent::Link { connected: false },
+                DeviceEvent::Battery {
+                    percentage: 100,
+                    charging: false
+                },
+            ]
+        );
+    }
+
     fn report(bytes: &[u8]) -> Vec<u8> {
         let mut r = vec![0u8; 9];
         r[..bytes.len()].copy_from_slice(bytes);
@@ -131,19 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn dpi_changed() {
-        let e = DeviceEvent::parse(&report(&[0x04, 0x01, 3, 0x06, 0x40, 0x0C, 0x80])).unwrap();
-        assert_eq!(
-            e,
-            DeviceEvent::DpiChanged {
-                stage: 3,
-                dpi: DpiStage { x: 1600, y: 3200 }
-            }
-        );
-    }
-
-    #[test]
-    fn simple_events() {
+    fn events_from_the_app_source() {
         assert_eq!(
             DeviceEvent::parse(&report(&[0x04, 0x02, 2])),
             Some(DeviceEvent::ProfileChanged)
@@ -154,14 +188,6 @@ mod tests {
                 percentage: 76,
                 charging: true
             })
-        );
-        assert_eq!(
-            DeviceEvent::parse(&report(&[0x04, 0x06, 0])),
-            Some(DeviceEvent::Link { connected: false })
-        );
-        assert_eq!(
-            DeviceEvent::parse(&report(&[0x04, 0x06, 1])),
-            Some(DeviceEvent::Link { connected: true })
         );
         assert_eq!(
             DeviceEvent::parse(&report(&[0x04, 0x07, 0x87])),
@@ -190,8 +216,8 @@ mod tests {
     #[test]
     fn unknown_and_foreign_reports() {
         assert!(matches!(
-            DeviceEvent::parse(&report(&[0x04, 0xA5, 1, 1])),
-            Some(DeviceEvent::Unknown { kind: 0xA5, .. })
+            DeviceEvent::parse(&report(&[0x04, 0x42, 1, 2])),
+            Some(DeviceEvent::Unknown { kind: 0x42, .. })
         ));
         // Report ID 5 (same interface on Linux) and empty reads are ignored.
         assert_eq!(DeviceEvent::parse(&report(&[0x05, 0x01])), None);
