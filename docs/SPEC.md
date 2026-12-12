@@ -230,8 +230,7 @@ One window. Default size 720×600, minimum 480×520.
 
 - **[decided] The profile bar is the mouse's active profile.** Selecting profile 3 makes profile 3 active on the mouse and shows its settings. We don't offer "view or edit an inactive profile". It would split one concept into two, and you couldn't feel what you're editing. Revisit if users ask.
 - **Profile names, and anything else that exists only in the app**, are marked with a laptop glyph. The tooltip reads "Saved on this PC only".
-- The `⋯` menu holds:
-  - Reset this profile…
+- The `⋯` menu holds (not built in M5; Ctrl/Cmd+R refreshes meanwhile):
   - Refresh
   - Settings: theme, start at login, tray behaviour
   - About
@@ -244,13 +243,24 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 |---|---|---|
 | DPI stages | Vertical list of stage rows: LED swatch, value + "DPI", active marker. Click a row to make it active; double-click, Enter or the pencil to edit the value inline. `+ Add stage`, remove on hover. | Typed numeric input, step 50 (the model's step), clamped to max DPI. With X/Y split on, each row shows X and Y fields. Arrow keys ±50, Shift ±100. |
 | DPI LED colour | Swatch opens a colour popover: preset LED colours plus a hex field. | |
-| Polling rate | Segmented control when there are ≤5 options, otherwise a select. | Helper text: "Higher rates use more CPU and battery." |
+| Polling rate | Segmented control when there are ≤5 options, otherwise a select. | Helper text: "Higher rates use more battery." (the mockup's shorter copy: the longer line wrapped next to five options) |
 | Lift-off | Segmented: 0.7 mm / 1 mm / 2 mm. | |
 | Debounce | Stepper in ms. | |
 | Toggles | Switch. | Each has one muted line of helper text explaining the trade-off, e.g. "Motion sync aligns sensor reads with polling; adds ~0.5 ms delay." |
 | Angle tune | Stepper in degrees, signed. | |
 | Performance mode | Segmented: High-Speed / Competition. | Disabled options carry their reason. |
 | Sleep after | Select of the model's option set. | |
+
+### 6.2 As implemented in M5 (2026-12-12)
+
+- **Reset profile is dropped from v1** (decision 2026-12-12): profile reset stays on the PROTOCOL.md §13 blocklist and no core API is added. See §7.2.
+- **Header:** model, then link dot + connection, battery glyph + %, mouse firmware, unlabeled (mockup A). Dongle firmware is never shown. Asleep/Disconnected replace the connection label and hide the battery.
+- **Footer** (28 px): "Changes are written to the mouse as you make them" (or "Read-only until the mouse answers again") and the USB IDs in mono.
+- **DPI stages:** radio dot, muted LED swatch (mockup LED tokens; the mouse still stores the pure value), "Stage n", "Active" tag, value in Geist Mono right-aligned with a separate muted "DPI". Click = make active; double-click, Enter or the pencil = inline edit (value selected, right-aligned, step 50, clamped to `MIN_DPI..max_dpi`, Enter/blur commits, Esc cancels); remove (×) on hover; "Add stage" under the list with the DPI range. With X/Y split on the editor shows X and Y fields. Arrow keys in the editor step ±50; Shift ±100 is not done (gpui-kit's step function can't see modifiers).
+- **DPI list keyboard:** ↑/↓/Home/End move a keyboard cursor (focus ring), Space makes that stage active, Enter edits. Arrows don't write, so holding ↓ doesn't spam the mouse.
+- **Colour popover:** seven preset swatches (red, green, blue, yellow, magenta, cyan, white) and a hex field (Enter applies).
+- **Write feedback:** a 12 px spinner (after 150 ms) or check (fades over 1.2 s) just left of the control, outside the layout so nothing reflows; failure line in the danger colour under the label; external changes tint the row for 1 s.
+- **Not yet built:** profile names (laptop glyph), the `⋯` menu (settings, about), reduced-motion, Linux permission-denied state (the agent doesn't report it separately yet).
 
 ## 7. Interaction rules
 
@@ -272,7 +282,7 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 
 ### 7.2 Destructive actions
 
-- **Reset profile:** a confirmation popover, then a toast offering "Undo". The toast is backed by a snapshot taken just before the reset.
+- **Reset profile:** dropped from v1 (2026-12-12). Profile reset is on the PROTOCOL.md §13 blocklist, and a confirmed core API isn't worth it for v1: every setting can be changed (and undone) individually.
 - **Factory reset:** not in the GUI.
 
 ## 8. States [decided]
@@ -385,9 +395,9 @@ These apply to both directions:
 - **No radio items:** muda has no radio menu items; use exclusive check items.
 - ~~**Tray icon:** needs a light-taskbar variant.~~ **Fixed:** the glyph follows `SystemUsesLightTheme` and is swapped on theme change.
 - **Title bar:** the native title bar follows the OS theme, not the app theme when the theme is pinned.
-- **Icons:** bundled Lucide icons are stroke 2; ship our own 1.5-stroke SVGs.
+- ~~**Icons:** bundled Lucide icons are stroke 2; ship our own 1.5-stroke SVGs.~~ **Fixed (M5):** `lamzu-app/assets/icons/` holds our 1.5-stroke Lucide SVGs (ISC licence alongside); they also replace gpui-kit's icons by path, and any other kit icon is restroked to 1.5 when loaded.
 - **Debounce control:** gpui-kit has no stepper; debounce uses a NumberInput with an "ms" suffix.
-- **Spike vs mockup:** DPI rows show numbers instead of radio dots, swatches are more saturated than the mockup, and 500 Hz is missing from the polling options.
+- ~~**Spike vs mockup:** DPI rows show numbers instead of radio dots, swatches are more saturated than the mockup, and 500 Hz is missing from the polling options.~~ **Fixed (M5):** radio dots, muted swatches from the mockup's LED tokens, polling options straight from the capability table (500–8000 Hz on the 8K dongle).
 - **Rust version:** `lamzud` declares rust-version 1.92 (required by `tray-icon`) while the workspace says 1.89; align them.
 - **Dependencies:** gpui-kit adds ~750 crates to Cargo.lock.
 
