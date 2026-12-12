@@ -1,6 +1,6 @@
 [package]
 name = "lamzu-app"
-description = "lamzuctl desktop app (gpui + gpui-kit). SPIKE E4: static main screen, fake data."
+description = "lamzuctl desktop app (gpui + gpui-kit), a client of the lamzud agent"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,15 +8,30 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# The view-model and the agent link are a library without gpui types, so
+# they can be unit- and integration-tested without a window.
+[lib]
+name = "lamzu_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lamzu-app"
 path = "src/main.rs"
 
 [dependencies]
+lamzu-core = { workspace = true, features = ["serde"] }
+lamzu-ipc.workspace = true
+# Bridges the blocking agent thread into gpui's executor. Already in the
+# lock file through gpui.
+async-channel = "2.5"
 # SPEC §14: pinned exactly, upgraded on purpose.
 # gpui-kit 0.13.0 itself pins gpui-pre / gpui-pre-platform / gpui-pre-macros =0.3.16
 # (Longbridge's snapshot of Zed's gpui), NOT the official `gpui` 0.3.0 crate.
 gpui-kit = "=0.13.0"
+
+[dev-dependencies]
+lamzu-core = { workspace = true, features = ["serde", "fake-device"] }
+lamzud = { path = "../lamzud" }
 
 [lints]
 workspace = true

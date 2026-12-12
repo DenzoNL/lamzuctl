@@ -4049,7 +4049,11 @@ dependencies = [
 name = "lamzu-app"
 version = "0.2.0"
 dependencies = [
+ "async-channel",
  "gpui-kit",
+ "lamzu-core",
+ "lamzu-ipc",
+ "lamzud",
 ]
 
 [[package]]
