@@ -577,7 +577,7 @@ const ISSUES_URL: &str = "https://github.com/DenzoNL/lamzuctl/issues/new";
 
 /// SPEC §6.1 helper copy.
 mod copy {
-    pub const POLLING: &str = "Higher rates use more CPU and battery.";
+    pub const POLLING: &str = "Higher rates use more battery.";
     pub const XY: &str = "Set horizontal and vertical DPI separately.";
     pub const MOTION_SYNC: &str = "Aligns sensor frames with polling. Adds a small fixed delay.";
     pub const ANGLE_SNAP: &str = "Straightens diagonal movement.";

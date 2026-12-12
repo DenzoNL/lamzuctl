@@ -274,7 +274,8 @@ pub(crate) fn build(i: Inputs<'_>) -> Screen {
         unknown_model: caps.unknown_model,
         connection: state.connection.map(format::connection),
         link,
-        battery: (state.battery.percentage > 0).then_some(Battery {
+        // "Asleep" replaces the battery (SPEC §8): the level is stale.
+        battery: (state.battery.percentage > 0 && link == Link::Connected).then_some(Battery {
             percent: state.battery.percentage,
             charging: state.battery.charging,
         }),

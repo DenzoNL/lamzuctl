@@ -209,7 +209,10 @@ fn connect(options: &AgentOptions, sink: &Sink) -> Result<Client, Box<AgentEvent
                     let reason = match spawned {
                         Some(Err(why)) => format!("The agent is not running, and {why}."),
                         Some(Ok(())) => "The agent was started but did not answer.".into(),
-                        None => format!("The agent is not running ({e})."),
+                        None => match e {
+                            ClientError::NotRunning(_) => "The agent is not running.".into(),
+                            other => format!("The agent did not answer ({other})."),
+                        },
                     };
                     return Err(Box::new(AgentEvent::Unreachable { reason }));
                 }

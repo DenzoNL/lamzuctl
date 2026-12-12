@@ -142,24 +142,20 @@ pub fn row_status(status: &RowStatus, animate: bool, cx: &App) -> Option<AnyElem
     match status {
         RowStatus::Writing { spinner: true } => Some(
             div()
+                .id("row-writing")
+                .role(Role::Status)
+                .aria_label("Writing")
                 .flex()
-                .items_center()
-                .gap(SPACE_1)
-                .text_size(TEXT_SM)
-                .text_color(tk.muted())
                 .child(spinner("writing", cx))
-                .child("Writing…")
                 .into_any_element(),
         ),
         RowStatus::Confirmed { id, .. } => {
             let el = div()
+                .id(ElementId::from(("row-saved", *id as usize)))
+                .role(Role::Status)
+                .aria_label("Saved")
                 .flex()
-                .items_center()
-                .gap(SPACE_1)
-                .text_size(TEXT_SM)
-                .text_color(tk.ok())
-                .child(icon_sized(Glyph::Check, ICON_SIZE_SM, tk.ok()))
-                .child("Saved");
+                .child(icon_sized(Glyph::Check, ICON_SIZE_SM, tk.ok()));
             Some(if animate {
                 el.with_animation(
                     ElementId::from(("confirmed", *id as usize)),
@@ -311,12 +307,23 @@ pub fn row(parts: RowParts, control: impl IntoElement, cx: &App) -> Div {
                 .when_some(failure, |d, f| d.child(failure_line(&f, cx))),
         )
         .child(
+            // The status sits just left of the control without taking
+            // layout space, so helper text doesn't reflow while writing.
             div()
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(SPACE_2)
-                .children(row_status(&parts.status, parts.animate, cx))
+                .children(row_status(&parts.status, parts.animate, cx).map(|s| {
+                    div()
+                        .absolute()
+                        .left(-px(20.))
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .child(s)
+                }))
                 .child(control),
         )
 }
