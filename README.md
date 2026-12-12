@@ -188,7 +188,7 @@ Have another Lamzu mouse? See [Adding a mouse](docs/ADDING_A_MOUSE.md): how to c
 | Platform | Status |
 |---|---|
 | Windows 10/11 | Tested and used daily |
-| Linux | Designed for (Unix socket IPC, KSNI tray, udev rule planned), but never compiled |
+| Linux | Build it yourself: see [packaging/linux](packaging/linux/README.md) (build deps, udev rule, autostart). CI compiles and tests it on every push, but it has never been run against a real mouse. No Stream Deck plugin. |
 | macOS | Designed for, but never compiled; the agent's tray loop isn't written yet |
 
 Known issues on Windows: the title bar follows the OS theme even when the app's theme is pinned, and the agent doesn't yet register itself to start at login.
