@@ -209,6 +209,34 @@ fn external_change_highlights_without_undo_entry() {
 }
 
 #[test]
+fn intentional_shutdown_is_not_undone() {
+    let mouse = FakeMouse::new();
+    let mut h = Harness::start(&mouse);
+    // `lamzuctl agent stop` from another client.
+    let cli =
+        Client::connect_to(&h.endpoint, client_kind::CLI, "t", Duration::from_secs(2)).unwrap();
+    cli.shutdown_agent().unwrap();
+    h.pump_until("stopped", |vm| vm.phase() == &Phase::Stopped);
+    // No reconnect attempt (which could start the agent) on its own.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Ok(e) = h
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        assert!(
+            !matches!(e, AgentEvent::Connecting | AgentEvent::Connected { .. }),
+            "reconnected by itself: {e:?}"
+        );
+        h.vm.on_event(e, Instant::now());
+    }
+    assert_eq!(h.vm.phase(), &Phase::Stopped);
+    // "Start agent" (Retry) connects again. The in-process agent is still
+    // listening, standing in for a freshly started one.
+    h.link.send(AgentCmd::Retry);
+    h.pump_until("reconnected", |vm| vm.phase() == &Phase::Device);
+}
+
+#[test]
 fn unreachable_agent_is_reported() {
     let (tx, rx) = mpsc::channel();
     let _link = AgentLink::start(

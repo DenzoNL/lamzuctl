@@ -11,8 +11,12 @@
 //! if nothing answers, then retrying for [`AgentOptions::connect_for`]),
 //! subscribes, reads the initial state, then executes commands one at a
 //! time. A second thread forwards notifications. When the connection
-//! closes the command thread reconnects. Everything the UI needs arrives
-//! through the sink as [`AgentEvent`]s; the UI never blocks.
+//! closes the command thread reconnects (and may start the agent again),
+//! unless the agent announced `agent.shutting_down` first: then it was
+//! quit on purpose (tray "Quit", `lamzuctl agent stop`, an installer), the
+//! thread reports [`AgentEvent::Stopped`] and waits for [`AgentCmd::Retry`].
+//! Everything the UI needs arrives through the sink as [`AgentEvent`]s; the
+//! UI never blocks.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -77,6 +81,9 @@ pub enum AgentEvent {
     },
     /// The connection closed; reconnecting.
     Lost,
+    /// The agent quit on purpose. It is not started again until
+    /// [`AgentCmd::Retry`].
+    Stopped,
 }
 
 /// What the UI asks the agent thread to do.
@@ -101,6 +108,8 @@ pub enum AgentCmd {
     Shutdown,
     #[doc(hidden)]
     ConnectionLost,
+    #[doc(hidden)]
+    AgentStopping,
 }
 
 /// How to reach the agent.
@@ -302,6 +311,11 @@ fn run(options: AgentOptions, rx: Receiver<AgentCmd>, self_tx: Sender<AgentCmd>,
                         Notification::DevicesChanged(d) => {
                             notify_sink(AgentEvent::Devices(d.devices));
                         }
+                        Notification::ShuttingDown(_) => {
+                            // Not `ConnectionLost`: that would start it again.
+                            let _ = lost_tx.send(AgentCmd::AgentStopping);
+                            return;
+                        }
                         Notification::Other { .. } => {}
                     }
                 }
@@ -338,6 +352,13 @@ fn run(options: AgentOptions, rx: Receiver<AgentCmd>, self_tx: Sender<AgentCmd>,
                 AgentCmd::Shutdown => return,
                 AgentCmd::ConnectionLost => {
                     sink(AgentEvent::Lost);
+                    break;
+                }
+                AgentCmd::AgentStopping => {
+                    sink(AgentEvent::Stopped);
+                    if !wait_for_retry(&rx, &sink) {
+                        return;
+                    }
                     break;
                 }
             }

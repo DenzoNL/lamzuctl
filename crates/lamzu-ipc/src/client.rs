@@ -68,6 +68,9 @@ pub enum Notification {
     StateChanged(StateChanged),
     /// `devices.changed`.
     DevicesChanged(DevicesChanged),
+    /// `agent.shutting_down`: the agent is quitting on purpose and must not
+    /// be restarted automatically.
+    ShuttingDown(ShuttingDown),
     /// A notification this version does not know.
     Other {
         /// Method name.
@@ -86,6 +89,9 @@ impl Notification {
             method::DEVICES_CHANGED => serde_json::from_value(params.clone())
                 .ok()
                 .map(Self::DevicesChanged),
+            method::AGENT_SHUTTING_DOWN => serde_json::from_value(params.clone())
+                .ok()
+                .map(Self::ShuttingDown),
             _ => None,
         };
         typed.unwrap_or(Self::Other { method, params })
@@ -263,6 +269,13 @@ impl Client {
     /// `refresh`: force a full re-read.
     pub fn refresh(&self, device: Option<&str>) -> Result<Snapshot, ClientError> {
         self.call(method::REFRESH, device_params(device))
+    }
+
+    /// `agent.shutdown`: ask the agent to quit. It answers first, then
+    /// tells its subscribers and exits; the endpoint stops accepting
+    /// connections when the process is gone.
+    pub fn shutdown_agent(&self) -> Result<(), ClientError> {
+        self.call::<Value>(method::AGENT_SHUTDOWN, ()).map(drop)
     }
 
     /// Wait up to `timeout` for the next notification. `None` on timeout or

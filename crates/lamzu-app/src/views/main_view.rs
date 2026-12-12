@@ -295,7 +295,9 @@ impl MainView {
     fn retry(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(link) = &self.link {
             match self.vm.phase() {
-                Phase::Unreachable { .. } | Phase::Mismatch => link.send(AgentCmd::Retry),
+                Phase::Unreachable { .. } | Phase::Stopped | Phase::Mismatch => {
+                    link.send(AgentCmd::Retry);
+                }
                 _ => link.send(AgentCmd::Refresh),
             }
         }
@@ -1202,6 +1204,16 @@ impl MainView {
                     "The agent owns the mouse; this window talks to it.".into(),
                 ],
                 Some(retry("Retry", cx)),
+                cx,
+            ),
+            Phase::Stopped => ui::empty_state(
+                Some(Glyph::Mouse),
+                "The lamzuctl agent is not running",
+                vec![
+                    "It was quit from the tray or with lamzuctl agent stop. The agent owns the mouse; this window talks to it."
+                        .into(),
+                ],
+                Some(retry("Start agent", cx)),
                 cx,
             ),
             Phase::Mismatch => ui::empty_state(

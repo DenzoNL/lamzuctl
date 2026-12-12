@@ -20,6 +20,9 @@ pub enum Phase {
         /// Error line.
         reason: String,
     },
+    /// The agent was quit on purpose (tray "Quit", `lamzuctl agent stop`);
+    /// "Start agent" starts it again.
+    Stopped,
     /// Protocol versions differ.
     Mismatch,
     /// Connected, no device ever seen.
@@ -215,6 +218,10 @@ impl ViewModel {
             }
             AgentEvent::Lost => {
                 self.phase = Phase::Connecting;
+                self.fail_all_pending(now);
+            }
+            AgentEvent::Stopped => {
+                self.phase = Phase::Stopped;
                 self.fail_all_pending(now);
             }
             AgentEvent::State(sc) => self.on_state_changed(sc, now),

@@ -396,3 +396,56 @@ fn quick_profile_switches_all_apply() {
     let last = seen.last().unwrap().snapshot.state.as_ref().unwrap();
     assert_eq!(last.active_profile, 1);
 }
+
+/// Wait for `agent.shutting_down`, skipping other notifications.
+fn wait_shutting_down(client: &Client) -> lamzu_ipc::ShuttingDown {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match client.next_notification(left) {
+            Some(Notification::ShuttingDown(n)) => return n,
+            Some(_) => {}
+            None => panic!("no agent.shutting_down within {WAIT:?}"),
+        }
+    }
+}
+
+#[test]
+fn shutdown_request_answers_then_tells_subscribers() {
+    let mouse = FakeMouse::new();
+    let (agent, ep) = start(&mouse);
+    // A subscriber for devices only still hears about the shutdown.
+    let app = connect(&ep);
+    app.subscribe(&[topic::DEVICES], true).unwrap();
+    let cli = connect(&ep);
+    assert!(!agent.hub().shutdown_requested());
+
+    cli.shutdown_agent().unwrap();
+
+    let notice = wait_shutting_down(&app);
+    assert_eq!(notice.reason, lamzu_ipc::shutdown_reason::REQUEST);
+    let deadline = Instant::now() + WAIT;
+    while !agent.hub().shutdown_requested() {
+        assert!(Instant::now() < deadline, "shutdown never flagged");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Only the first request is announced.
+    agent.hub().begin_shutdown(lamzu_ipc::shutdown_reason::TRAY);
+    let again = app.next_notification(Duration::from_millis(200));
+    assert!(!matches!(again, Some(Notification::ShuttingDown(_))));
+}
+
+#[test]
+fn tray_quit_tells_subscribers() {
+    let mouse = FakeMouse::new();
+    let (agent, ep) = start(&mouse);
+    let app = connect(&ep);
+    app.subscribe(&[topic::STATE, topic::DEVICES], true)
+        .unwrap();
+    agent.hub().begin_shutdown(lamzu_ipc::shutdown_reason::TRAY);
+    assert!(agent.hub().shutdown_requested());
+    assert_eq!(
+        wait_shutting_down(&app).reason,
+        lamzu_ipc::shutdown_reason::TRAY
+    );
+}
