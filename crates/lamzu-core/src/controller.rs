@@ -8,6 +8,7 @@ use crate::device_db::{KnownDevice, lookup_device};
 use crate::error::{Error, Result};
 use crate::lock::DeviceLock;
 use crate::protocol::*;
+use crate::settle::{PROFILE_SWITCH_SETTLE, SettleHandle};
 use crate::transport::{HidTransport, Transport};
 use crate::types::*;
 
@@ -25,6 +26,9 @@ pub struct DeviceController<T: Transport = HidTransport> {
     delays: bool,
     /// USB vendor/product ID of the device (0 if unknown).
     usb_ids: (u16, u16),
+    /// Settling window after a profile switch or re-link (see the `settle`
+    /// module): persistent 0xA0 is re-read instead of meaning "asleep".
+    settle: SettleHandle,
 }
 
 impl DeviceController<HidTransport> {
@@ -35,6 +39,7 @@ impl DeviceController<HidTransport> {
             lock: None,
             delays: true,
             usb_ids: (0, 0),
+            settle: SettleHandle::new(),
         })
     }
 
@@ -69,6 +74,7 @@ impl<T: Transport> DeviceController<T> {
             lock: None,
             delays: true,
             usb_ids: (0, 0),
+            settle: SettleHandle::new(),
         }
     }
 
@@ -104,7 +110,28 @@ impl<T: Transport> DeviceController<T> {
     fn sleep(&self, duration: Duration) {
         if self.delays {
             std::thread::sleep(duration);
+        } else {
+            // Keep settle deadlines meaningful without waiting.
+            self.settle.advance(duration);
         }
+    }
+
+    /// The device's settling window, shared: an event thread can extend it
+    /// on a link-up (`04 06 01` / `04 A5`) while this controller is busy.
+    pub fn settle_handle(&self) -> SettleHandle {
+        self.settle.clone()
+    }
+
+    /// Treat persistent 0xA0 from the mouse as "still settling" rather than
+    /// "asleep" for at least `window` from now.
+    pub fn settle_for(&self, window: Duration) {
+        self.settle.extend(window);
+    }
+
+    /// Whether the device is in a settling window (after a profile switch
+    /// or a link-up).
+    pub fn is_settling(&self) -> bool {
+        self.settle.is_settling()
     }
 
     fn sleep_ms(&self, ms: u64) {
@@ -125,6 +152,10 @@ impl<T: Transport> DeviceController<T> {
     ///   the echo intact and a zero payload for as long as it sleeps.
     ///   Fail with [`Error::MouseAsleep`] right away rather than continuing
     ///   into the app's ~2.4 s resend loop;
+    /// - except while settling (after a profile switch or a link-up, see
+    ///   [`Self::settle_handle`]): the radio is re-linking and answers 0xA0
+    ///   the same way, so keep re-reading every 15 ms until the window ends
+    ///   and only then report [`Error::MouseAsleep`];
     /// - status above 0xA1, or a finished reply to a different command
     ///   (e.g. left over from another process): resend, up to `MAX_SENDS`
     ///   times, then fail with [`Error::StaleResponse`].
@@ -165,6 +196,10 @@ impl<T: Transport> DeviceController<T> {
                     }
                     Reply::NotReady if rereads < NOT_READY_REREADS => {
                         rereads += 1;
+                        self.sleep(REREAD_INTERVAL);
+                    }
+                    Reply::NotReady if asleep && self.settle.is_settling() => {
+                        trace.settling = true;
                         self.sleep(REREAD_INTERVAL);
                     }
                     Reply::NotReady if asleep => {
@@ -596,14 +631,23 @@ impl<T: Transport> DeviceController<T> {
     // High-level write commands
     // ========================================================================
 
-    /// Set the active profile
+    /// Set the active profile.
     ///
-    /// # Arguments
-    /// * `profile_id` - Profile number (1-based, typically 1-5)
-    ///
-    /// # Errors
-    /// Returns an error if the device rejects the command
+    /// See [`Self::set_active_profile`]; this variant drops the read-back.
     pub fn set_profile(&self, profile_id: u8) -> Result<()> {
+        self.set_active_profile(profile_id).map(drop)
+    }
+
+    /// Set the active profile and return the profile read back.
+    ///
+    /// A host profile switch makes the mouse re-link its radio [HW]: for up
+    /// to ~1 s mouse commands answer 0xA0 as if it were asleep. The write
+    /// therefore opens a settling window of [`PROFILE_SWITCH_SETTLE`]
+    /// during which every command (this read-back included) re-reads
+    /// instead of failing with [`Error::MouseAsleep`]. This returns as soon
+    /// as the device reports the new profile; if it still reports another
+    /// one when the window ends, it fails with [`Error::WriteNotApplied`].
+    pub fn set_active_profile(&self, profile_id: u8) -> Result<u8> {
         crate::rules::check_profile(profile_id)?;
         // Based on official Lamzu software:
         // [2] = 0x02 (device ID)
@@ -619,13 +663,28 @@ impl<T: Transport> DeviceController<T> {
         cmd[6] = profile_id;
 
         self.send_and_receive(&cmd)?;
+        self.settle.extend(PROFILE_SWITCH_SETTLE);
 
-        // A profile switch takes a moment to apply. Returning immediately lets
-        // the next command (often a separate process, e.g. a Stream Deck key)
-        // read stale data back.
-        self.sleep_ms(150);
-
-        Ok(())
+        // A profile switch takes a moment to apply; a read straight away
+        // can still see the old profile. Re-read until the new one shows,
+        // for as long as the window runs.
+        self.sleep(PROFILE_APPLY_DELAY);
+        loop {
+            match self.get_profile() {
+                Ok(actual) if actual == profile_id => return Ok(actual),
+                Ok(_) | Err(Error::MouseAsleep) if self.settle.is_settling() => {
+                    self.sleep(REREAD_INTERVAL * 2);
+                }
+                Ok(actual) => {
+                    return Err(Error::WriteNotApplied {
+                        setting: "active profile",
+                        expected: profile_id.to_string(),
+                        actual: actual.to_string(),
+                    });
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     // ========================================================================
@@ -648,6 +707,9 @@ impl<T: Transport> DeviceController<T> {
     }
 }
 
+/// Wait after a set-active-profile write before reading the profile back.
+const PROFILE_APPLY_DELAY: Duration = Duration::from_millis(50);
+
 mod setters;
 #[cfg(test)]
 mod tests;
@@ -659,6 +721,8 @@ struct Trace {
     category: u8,
     opcode: u8,
     sends: u32,
+    /// Whether a persistent 0xA0 was re-read through a settling window.
+    settling: bool,
     /// Status byte per read, with the category/opcode echo appended when
     /// it does not match the command, e.g. `A1(01/80)`.
     statuses: Vec<String>,
@@ -671,6 +735,7 @@ impl Trace {
             category: command_category(command),
             opcode: command_opcode(command),
             sends: 0,
+            settling: false,
             statuses: Vec::new(),
         }
     }
@@ -702,14 +767,15 @@ impl Trace {
         if Self::enabled() {
             let statuses = &self.statuses;
             eprintln!(
-                "lamzu-trace dev={:02X} cat={:02X} op={:02X} sends={} reads={} status=[{}] -> {}",
+                "lamzu-trace dev={:02X} cat={:02X} op={:02X} sends={} reads={} status=[{}] -> {}{}",
                 self.device,
                 self.category,
                 self.opcode,
                 self.sends,
                 self.statuses.len(),
                 statuses.join(" "),
-                outcome
+                outcome,
+                if self.settling { " (settling)" } else { "" }
             );
         }
     }

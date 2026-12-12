@@ -22,6 +22,8 @@ mod lock;
 #[cfg_attr(not(feature = "hid"), allow(dead_code))]
 mod protocol;
 pub mod rules;
+#[cfg(feature = "hid")]
+mod settle;
 mod state;
 #[cfg(feature = "hid")]
 mod transport;
@@ -38,6 +40,8 @@ pub use device::{
 pub use device_db::*;
 pub use error::{Error, Result};
 pub use events::{DeviceEvent, EVENT_REPORT_ID};
+#[cfg(feature = "hid")]
+pub use settle::{LINK_UP_SETTLE, PROFILE_SWITCH_SETTLE, SettleHandle};
 pub use state::{DeviceState, EventEffect, ProfileState, SettingEffect};
 #[cfg(feature = "hid")]
 pub use transport::{HidTransport, Transport};
