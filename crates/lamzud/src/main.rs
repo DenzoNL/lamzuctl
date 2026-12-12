@@ -12,6 +12,14 @@
 //! `LAMZU_IPC_ENDPOINT` overrides the pipe/socket (and the instance lock is
 //! then per endpoint, so a development agent can run next to the real one).
 //!
+//! `--mock` scenarios for UI work (environment variables):
+//! - `LAMZU_MOCK_WRITE_DELAY_MS=n`: every write command takes n ms.
+//! - `LAMZU_MOCK_REJECT_WRITES=1`: writes are acknowledged but not stored,
+//!   so every `set` fails its read-back (`not_applied`).
+//! - `LAMZU_MOCK_SLEEP_AFTER_S=n`: the mouse falls asleep after n seconds.
+//! - `LAMZU_MOCK_ABSENT=1`: no device is present.
+//! - `LAMZU_MOCK_QUIET=1`: no timed battery/DPI-button events.
+//!
 //! Event loop per platform:
 //! - Windows: a bare Win32 `GetMessageW` pump on the main thread (see
 //!   [`win32`]). tray-icon's hidden window lives on this thread; agent state
@@ -124,10 +132,36 @@ fn main() {
     agent.shutdown();
 }
 
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1")
+}
+
 /// Serve a simulated mouse that also produces events on a timer: battery
-/// drain every 20 s and a DPI button press every 30 s.
+/// drain every 20 s and a DPI button press every 30 s. See the crate docs
+/// for the `LAMZU_MOCK_*` scenario variables.
 fn start_mock(endpoint: &str) -> std::io::Result<Agent> {
     let mouse = lamzu_core::fake::FakeMouse::new();
+    if let Some(ms) = env_u64("LAMZU_MOCK_WRITE_DELAY_MS") {
+        mouse.set_write_delay(Duration::from_millis(ms));
+    }
+    mouse.set_reject_writes(env_flag("LAMZU_MOCK_REJECT_WRITES"));
+    if env_flag("LAMZU_MOCK_ABSENT") {
+        mouse.unplug();
+    }
+    if let Some(s) = env_u64("LAMZU_MOCK_SLEEP_AFTER_S") {
+        let sleeper = mouse.clone();
+        std::thread::Builder::new()
+            .name("lamzud-mock-sleep".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(s));
+                sleeper.set_asleep(true);
+            })?;
+    }
+    let quiet = env_flag("LAMZU_MOCK_QUIET");
     let driver = mouse.clone();
     std::thread::Builder::new()
         .name("lamzud-mock".into())
@@ -136,6 +170,9 @@ fn start_mock(endpoint: &str) -> std::io::Result<Agent> {
             loop {
                 std::thread::sleep(Duration::from_secs(10));
                 tick += 1;
+                if quiet || driver.is_asleep() {
+                    continue;
+                }
                 if tick.is_multiple_of(2) {
                     let level = driver.battery();
                     let next = if level <= 5 { 100 } else { level - 1 };

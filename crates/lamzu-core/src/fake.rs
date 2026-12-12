@@ -46,6 +46,10 @@ struct Inner {
     events: VecDeque<[u8; 9]>,
     /// Number of write commands received.
     writes: usize,
+    /// How long each write command takes (to show write feedback in a UI).
+    write_delay: Duration,
+    /// Acknowledge writes without storing them, so read-back fails.
+    reject_writes: bool,
 }
 
 struct Shared {
@@ -125,6 +129,8 @@ impl FakeMouse {
                     last_reply: Vec::new(),
                     events: VecDeque::new(),
                     writes: 0,
+                    write_delay: Duration::ZERO,
+                    reject_writes: false,
                 }),
                 event_ready: Condvar::new(),
             }),
@@ -231,6 +237,18 @@ impl FakeMouse {
         self.lock().asleep
     }
 
+    /// Make every write command take `delay` (default zero), to exercise a
+    /// UI's "writing" state.
+    pub fn set_write_delay(&self, delay: Duration) {
+        self.lock().write_delay = delay;
+    }
+
+    /// Acknowledge writes without storing them (default off): the
+    /// read-back then fails with [`Error::WriteNotApplied`].
+    pub fn set_reject_writes(&self, reject: bool) {
+        self.lock().reject_writes = reject;
+    }
+
     /// Number of write commands the fake has received.
     pub fn write_count(&self) -> usize {
         self.lock().writes
@@ -255,6 +273,9 @@ impl FakeMouse {
             inner.writes += 1;
             // A write reply is an echo of the request.
             reply[7..].copy_from_slice(&cmd[7..65]);
+            if inner.reject_writes {
+                return reply;
+            }
             if category == CATEGORY_GENERAL && opcode == OP_SET_PROFILE {
                 inner.active_profile = cmd[7];
             } else {
@@ -295,6 +316,11 @@ impl FakeMouse {
 
 impl Transport for FakeMouse {
     fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+        let is_write = data.get(6).is_some_and(|op| op & 0x80 == 0);
+        let delay = self.lock().write_delay;
+        if is_write && !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut inner = self.lock();
         if inner.unplugged {
             return Err(Error::Disconnected);
@@ -399,6 +425,22 @@ mod tests {
         c.set_profile(3).unwrap();
         assert_eq!(c.get_profile().unwrap(), 3);
         assert!(fake.write_count() >= 5);
+    }
+
+    #[test]
+    fn rejected_and_slow_writes() {
+        let fake = FakeMouse::new();
+        let c = fake.controller();
+        fake.set_reject_writes(true);
+        assert!(matches!(
+            c.apply(1, &Setting::PollingRate(2000)),
+            Err(Error::WriteNotApplied { .. })
+        ));
+        fake.set_reject_writes(false);
+        fake.set_write_delay(Duration::from_millis(30));
+        let started = std::time::Instant::now();
+        c.apply(1, &Setting::Debounce(4)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(30));
     }
 
     #[test]
