@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Events received from Stream Deck
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum StreamDeckEvent {
     /// An action instance became visible
     WillAppear {
+        action: String,
         context: String,
         payload: SettingsPayload,
     },
@@ -23,14 +24,23 @@ pub enum StreamDeckEvent {
     WillDisappear { context: String },
     /// User pressed a key
     KeyDown {
+        action: String,
         context: String,
         payload: SettingsPayload,
     },
     /// Settings changed via the Property Inspector
     DidReceiveSettings {
+        action: String,
         context: String,
         payload: SettingsPayload,
     },
+    /// Plugin-wide settings (answer to `getGlobalSettings`, or changed by a
+    /// Property Inspector)
+    DidReceiveGlobalSettings { payload: SettingsPayload },
+    /// A Property Inspector was opened for an action instance
+    PropertyInspectorDidAppear { action: String, context: String },
+    /// A Property Inspector was closed
+    PropertyInspectorDidDisappear { context: String },
     /// Message from the Property Inspector
     SendToPlugin {
         action: String,
@@ -44,14 +54,14 @@ pub enum StreamDeckEvent {
     Other,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct SettingsPayload {
     #[serde(default)]
     pub settings: Value,
 }
 
 /// Commands sent to Stream Deck
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum StreamDeckCommand {
     SetTitle {
@@ -66,9 +76,12 @@ pub enum StreamDeckCommand {
         context: String,
         payload: StatePayload,
     },
-    ShowAlert {
-        context: String,
-    },
+    /// The transient warning triangle on a key
+    ShowAlert { context: String },
+    /// Open a URL in the default browser
+    OpenUrl { payload: UrlPayload },
+    /// Ask for the plugin-wide settings (`context` = the plugin UUID)
+    GetGlobalSettings { context: String },
     SendToPropertyInspector {
         action: String,
         context: String,
@@ -76,20 +89,25 @@ pub enum StreamDeckCommand {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TitlePayload {
     pub title: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ImagePayload {
     /// Data URI, or an empty string to restore the manifest default image
     pub image: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatePayload {
     pub state: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UrlPayload {
+    pub url: String,
 }
 
 /// Registration message sent right after connecting
@@ -97,41 +115,6 @@ pub struct StatePayload {
 pub struct RegistrationMessage<'a> {
     pub event: &'a str,
     pub uuid: &'a str,
-}
-
-/// Per-action settings, as stored by the Property Inspector
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ActionSettings {
-    /// Action mode: "profile", "dpi", or "battery"
-    pub mode: ActionMode,
-    /// Profile mode: profiles to cycle through (e.g. `[1, 2, 3]`)
-    pub selected_values: Vec<u8>,
-    /// Device selector for multi-device setups (index, PID, or name substring)
-    pub device_selector: Option<String>,
-    /// Show battery level as a background bar (profile/dpi modes)
-    pub show_battery: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ActionMode {
-    Profile,
-    Dpi,
-    #[default]
-    Battery,
-}
-
-impl ActionSettings {
-    /// Parse settings, falling back to defaults for missing or malformed data
-    pub fn from_value(value: &Value) -> Self {
-        Self::deserialize(value).unwrap_or_default()
-    }
-
-    /// The device selector, ignoring empty strings
-    pub fn selector(&self) -> Option<&str> {
-        self.device_selector.as_deref().filter(|s| !s.is_empty())
-    }
 }
 
 #[cfg(test)]
@@ -162,26 +145,31 @@ mod tests {
                 "settings": {"mode": "profile", "selectedValues": [1, 2], "showBattery": true}
             }
         });
-        let StreamDeckEvent::WillAppear { context, payload } = serde_json::from_value(raw).unwrap()
+        let StreamDeckEvent::WillAppear {
+            action,
+            context,
+            payload,
+        } = serde_json::from_value(raw).unwrap()
         else {
             panic!("wrong variant");
         };
+        assert_eq!(action, "io.github.denzonl.lamzuctl.action");
         assert_eq!(context, "abc");
-        let settings = ActionSettings::from_value(&payload.settings);
-        assert_eq!(settings.mode, ActionMode::Profile);
-        assert_eq!(settings.selected_values, vec![1, 2]);
-        assert!(settings.show_battery);
+        assert_eq!(payload.settings["mode"], "profile");
     }
 
     #[test]
-    fn settings_tolerate_garbage() {
-        assert_eq!(
-            ActionSettings::from_value(&json!({"mode": "nonsense"})),
-            ActionSettings::default()
-        );
-        let s = ActionSettings::from_value(&json!({"mode": "dpi", "deviceSelector": ""}));
-        assert_eq!(s.mode, ActionMode::Dpi);
-        assert_eq!(s.selector(), None);
+    fn global_settings_parse() {
+        let raw = json!({
+            "event": "didReceiveGlobalSettings",
+            "payload": {"settings": {"installPath": "C:\\x"}}
+        });
+        let StreamDeckEvent::DidReceiveGlobalSettings { payload } =
+            serde_json::from_value(raw).unwrap()
+        else {
+            panic!("wrong variant");
+        };
+        assert_eq!(payload.settings["installPath"], "C:\\x");
     }
 
     #[test]
@@ -193,6 +181,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(cmd).unwrap(),
             json!({"event": "setTitle", "context": "c", "payload": {"title": "P1"}})
+        );
+        let cmd = StreamDeckCommand::OpenUrl {
+            payload: UrlPayload { url: "u".into() },
+        };
+        assert_eq!(
+            serde_json::to_value(cmd).unwrap(),
+            json!({"event": "openUrl", "payload": {"url": "u"}})
         );
     }
 }
