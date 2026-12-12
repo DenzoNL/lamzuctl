@@ -1,9 +1,12 @@
 //! Full device snapshot, for a GUI or an agent serving clients over IPC.
 
+#[cfg(feature = "hid")]
 use crate::controller::DeviceController;
 use crate::device_db::Connection;
+#[cfg(feature = "hid")]
 use crate::error::Result;
 use crate::events::DeviceEvent;
+#[cfg(feature = "hid")]
 use crate::transport::Transport;
 use crate::types::*;
 
@@ -236,6 +239,7 @@ impl DeviceState {
     }
 }
 
+#[cfg(feature = "hid")]
 impl<T: Transport> DeviceController<T> {
     /// Read one profile's DPI and polling configuration (four round trips).
     pub fn read_profile_state(&self, id: u8) -> Result<ProfileState> {

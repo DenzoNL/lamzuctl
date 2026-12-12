@@ -10,7 +10,7 @@ license = "MIT"
 repository = "https://github.com/DenzoNL/lamzuctl"
 
 [workspace.dependencies]
-lamzu-core = { path = "crates/lamzu-core" }
+lamzu-core = { path = "crates/lamzu-core", default-features = false }
 lamzu-ipc = { path = "crates/lamzu-ipc" }
 
 # Core
