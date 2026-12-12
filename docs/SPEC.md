@@ -84,11 +84,11 @@ crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-
 | A client is subscribed and visible (GUI focused, Stream Deck key visible) | Full snapshot every 10 s |
 | Only tray or background subscribers | Battery and active profile every 120 s |
 | After any write | Read back just the affected setting, plus active profile and DPI stage |
-| Mouse asleep (dongle answers, mouse doesn't) | Probe every 30 s; don't poll anything else |
+| Mouse asleep (commands stay at status 0xA0 for ~450 ms) | Nothing. Wait for the `04 06 01` link-up event; a probe every 120 s as a fallback. Queries neither wake nor keep the mouse awake (E2). |
 | No device | Re-enumerate on OS hotplug notification where available, otherwise every 5 s |
 
 - Enumeration is cached, and devices are re-enumerated only on error or hotplug.
-- **Push events (source-confirmed, pending hardware confirmation in E1).** The device sends 8-byte input reports (ID 4) on a second vendor interface: MI_01, usage page 0xFFA0. Commands stay on MI_02, usage page 0xFFFF. Event types:
+- **Push events (hardware-confirmed on the Maya X, E1).** The device sends 8-byte input reports (ID 4) on a second vendor interface: MI_01, usage page 0xFFA0. Commands stay on MI_02, usage page 0xFFFF. Event types:
   - DPI changed (stage, X, Y)
   - profile changed
   - battery (percentage, charging)
@@ -96,7 +96,7 @@ crates/lamzuctl          CLI; IPC client, falls back to direct access via lamzu-
   - lift-off
   - polling rate
   - performance mode
-- **If E1 confirms them, the agent becomes event-driven:**
+- **The agent is event-driven:**
   - It holds a read handle on MI_01.
   - It applies events directly to its `DeviceState`.
   - It does a full re-read on "profile changed" and on "link back".
@@ -259,8 +259,8 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 
 | # | Question | How | Owner |
 |---|---|---|---|
-| E1 | Confirm on hardware the push events (input report ID 4 on MI_01, usage page 0xFFA0) seen in the web app source. Which of DPI, profile, battery, link, LOD, polling and performance-mode events fire, and do they come through the dongle? | `cargo run -p lamzu-core --example listen`, then press the DPI button, switch profile, plug in the charger, and wait for sleep | Dennis, on hardware |
-| E2 | Does polling every 10 s delay the mouse's auto-sleep or measurably drain the battery? | Set sleep to 1 min, poll every 10 s, and time when it falls asleep. Compare with no polling. | Dennis |
+| E1 | ~~Do push events fire on hardware?~~ **Done 2026-12-12: yes, through the 8K dongle.** Events seen: DPI, link up/down (sleep and cable), battery, and 0xA5 link identity. No profile event was seen; the Maya X has no profile button. See PROTOCOL.md §4. | `cargo run -p lamzu-core --example listen` | Done |
+| E2 | ~~Does polling delay auto-sleep or wake the mouse?~~ **Done 2026-12-12: no.** With a battery read every 10 s and sleep set to 60 s, the mouse still fell asleep on schedule, and about 20 queries to a sleeping mouse didn't wake it. | Read-only probe | Done |
 | E3 | Can `tray-icon` (KSNI on Linux) and gpui coexist, and can a plain agent show a tray icon on all 3 OSes? | A throwaway spike in `lamzud` | Claude |
 | E4 | Does gpui-kit's current release run on Wayland + NVIDIA and on Windows with DX11? Measure binary size and cold start. | A hello-window spike | Claude, plus a run on your Windows and Linux machines |
 | E5 | The exact write layouts for each v1 setter, checked on the Maya X | Write each one, read it back, and compare with the web app's view | Claude writes it; Dennis runs it |
