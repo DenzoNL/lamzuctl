@@ -36,7 +36,7 @@ impl ActionInstance {
     fn value_text(&self, state: &DeviceState) -> String {
         match self.settings.mode {
             ActionMode::Profile => format!("P{}", state.profile),
-            ActionMode::Dpi => lamzuctl::stage_at(&state.dpi_stages, state.dpi_stage)
+            ActionMode::Dpi => lamzu_core::stage_at(&state.dpi_stages, state.dpi_stage)
                 .map(|s| s.x.to_string())
                 .unwrap_or_else(|| format!("DPI{}", state.dpi_stage)),
             ActionMode::Battery => {
@@ -124,7 +124,7 @@ impl ActionInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lamzuctl::DpiStage;
+    use lamzu_core::DpiStage;
 
     fn instance(mode: ActionMode, selected: &[u8], show_battery: bool) -> ActionInstance {
         ActionInstance::new(ActionSettings {

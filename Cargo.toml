@@ -1,54 +1,41 @@
-[package]
-name = "lamzuctl"
+[workspace]
+resolver = "3"
+members = ["crates/lamzu-core", "crates/lamzuctl", "crates/lamzu-streamdeck"]
+
+[workspace.package]
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Control utility and Stream Deck plugin for Lamzu gaming mice"
 license = "MIT"
+repository = "https://github.com/DenzoNL/lamzuctl"
 
-[features]
-default = []
-serde = ["dep:serde"]
-streamdeck = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:serde_json", "dep:base64", "serde"]
+[workspace.dependencies]
+lamzu-core = { path = "crates/lamzu-core" }
 
-[dependencies]
-# Serialization (optional)
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
-
-# HID device communication
+# Core
 hidapi = "2.6.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
-# CLI argument parsing
+# CLI
 clap = { version = "4.6", features = ["derive"] }
-
-# Error handling
 anyhow = "1.0.100"
-
-# Colored terminal output
 colored = "3"
-
-# Table formatting
 comfy-table = "8"
 
-# Stream Deck plugin dependencies (optional)
-tokio = { version = "1.54", features = ["rt", "macros", "time"], optional = true }
-tokio-tungstenite = { version = "0.30", optional = true }
-futures-util = { version = "0.3", optional = true }
-base64 = { version = "0.23", optional = true }
+# Stream Deck plugin
+tokio = { version = "1.54", features = ["rt", "macros", "time"] }
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
+base64 = "0.23"
 
-[lib]
-name = "lamzuctl"
-path = "src/lib.rs"
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
 
-[[bin]]
-name = "lamzuctl"
-path = "src/bin/lamzuctl/main.rs"
-
-[[bin]]
-name = "lamzu-streamdeck"
-path = "src/bin/lamzu_streamdeck/main.rs"
-required-features = ["streamdeck"]
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
 
 [profile.release]
 lto = "thin"

@@ -105,18 +105,26 @@ lamzuctl get status
 
 ### Build
 
+The repository is a Cargo workspace:
+
+| Crate | Path | Output |
+|-------|------|--------|
+| `lamzu-core` | `crates/lamzu-core` | Library: HID protocol, device discovery, device database |
+| `lamzuctl` | `crates/lamzuctl` | `lamzuctl` CLI binary |
+| `lamzu-streamdeck` | `crates/lamzu-streamdeck` | `lamzu-streamdeck` plugin binary (assets in `crates/lamzu-streamdeck/assets`) |
+
 ```bash
 # CLI only
-cargo build --release
+cargo build --release -p lamzuctl
 
-# Stream Deck plugin
-cargo build --release --features streamdeck --bin lamzu-streamdeck
+# Stream Deck plugin binary
+cargo build --release -p lamzu-streamdeck
 
 # Package Stream Deck plugin (release build; pass -Debug for a debug build)
-.\build-plugin.ps1
+.uild-plugin.ps1
 
 # Run tests
-cargo test --all-features
+cargo test --workspace --all-features
 ```
 
 The packaged plugin will be created as `io.github.denzonl.lamzuctl.streamDeckPlugin`.

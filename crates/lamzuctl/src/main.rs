@@ -108,7 +108,7 @@ fn main() {
         // A sleeping mouse is a distinct state, not an error: give it its
         // own exit code so pollers (status bars, scripts) can tell it apart
         // from real failures.
-        if err.is::<lamzuctl::MouseNotResponding>() {
+        if err.is::<lamzu_core::MouseNotResponding>() {
             eprintln!("{err}");
             std::process::exit(2);
         }

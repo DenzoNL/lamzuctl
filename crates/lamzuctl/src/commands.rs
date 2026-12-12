@@ -3,12 +3,12 @@
 use anyhow::Result;
 use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color, Table, presets::NOTHING};
-use lamzuctl::{DEFAULT_DPI_STAGE_COUNT, DeviceController};
+use lamzu_core::{DEFAULT_DPI_STAGE_COUNT, DeviceController};
 
 /// Connect to a device and return the controller
 pub fn connect_to_device(selector: Option<&str>) -> Result<DeviceController> {
-    let devices = lamzuctl::list_devices()?;
-    let device = lamzuctl::select_device(&devices, selector)?;
+    let devices = lamzu_core::list_devices()?;
+    let device = lamzu_core::select_device(&devices, selector)?;
 
     let mut controller = DeviceController::new()?;
     controller.connect_path(&device.path)?;
@@ -26,7 +26,7 @@ fn kv_table() -> Table {
 
 /// List all connected Lamzu devices
 pub fn list() -> Result<()> {
-    let devices = lamzuctl::list_devices()?;
+    let devices = lamzu_core::list_devices()?;
 
     if devices.is_empty() {
         println!("No Lamzu devices found.");
@@ -40,7 +40,7 @@ pub fn list() -> Result<()> {
     println!("Found {} Lamzu device(s):\n", devices.len());
 
     for (idx, device) in devices.iter().enumerate() {
-        let known_device = lamzuctl::lookup_device(device.vendor_id, device.product_id);
+        let known_device = lamzu_core::lookup_device(device.vendor_id, device.product_id);
 
         println!("Device {} (--device {}):", idx + 1, idx + 1);
 
@@ -92,7 +92,7 @@ pub fn list() -> Result<()> {
 }
 
 /// Format DPI value as string
-fn format_dpi(stage: &lamzuctl::DpiStage) -> String {
+fn format_dpi(stage: &lamzu_core::DpiStage) -> String {
     if stage.x == stage.y {
         format!("{}", stage.x)
     } else {
@@ -101,7 +101,7 @@ fn format_dpi(stage: &lamzuctl::DpiStage) -> String {
 }
 
 /// Convert RGB to comfy_table Color
-fn rgb_to_color(color: &lamzuctl::RgbColor) -> Color {
+fn rgb_to_color(color: &lamzu_core::RgbColor) -> Color {
     Color::Rgb {
         r: color.r,
         g: color.g,
@@ -111,8 +111,8 @@ fn rgb_to_color(color: &lamzuctl::RgbColor) -> Color {
 
 /// Show device info summary
 pub fn info(device_selector: Option<&str>) -> Result<()> {
-    let devices = lamzuctl::list_devices()?;
-    let device = lamzuctl::select_device(&devices, device_selector)?;
+    let devices = lamzu_core::list_devices()?;
+    let device = lamzu_core::select_device(&devices, device_selector)?;
     let device_name = device.product_string.as_deref().unwrap_or("Unknown");
 
     let mut controller = DeviceController::new()?;
@@ -271,7 +271,7 @@ pub mod get {
             println!("Mouse: responding");
             Ok(())
         } else {
-            Err(anyhow::Error::new(lamzuctl::MouseNotResponding))
+            Err(anyhow::Error::new(lamzu_core::MouseNotResponding))
         }
     }
 
@@ -451,11 +451,11 @@ pub mod set {
 
         // Validate just the requested profile rather than enumerating every
         // profile, which costs a HID round trip per setting per profile.
-        if !(1..=lamzuctl::DEFAULT_PROFILE_COUNT).contains(&id) {
+        if !(1..=lamzu_core::DEFAULT_PROFILE_COUNT).contains(&id) {
             anyhow::bail!(
                 "Invalid profile ID: {}. Valid range is 1-{}",
                 id,
-                lamzuctl::DEFAULT_PROFILE_COUNT
+                lamzu_core::DEFAULT_PROFILE_COUNT
             );
         }
 
@@ -502,7 +502,7 @@ pub mod set {
         };
 
         controller.set_dpi_stage(profile, stage)?;
-        match lamzuctl::stage_at(&dpi_stages, stage) {
+        match lamzu_core::stage_at(&dpi_stages, stage) {
             Some(dpi) => println!("DPI stage set to {stage} ({} DPI)", format_dpi(&dpi)),
             None => println!("DPI stage set to {stage}"),
         }

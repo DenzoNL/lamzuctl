@@ -10,7 +10,7 @@
 //!   plugin's event loop.
 
 use anyhow::{Context, Result, anyhow};
-use lamzuctl::{
+use lamzu_core::{
     BatteryStatus, DEFAULT_DPI_STAGE_COUNT, DeviceController, DpiStage, MouseNotResponding,
 };
 use std::sync::{Arc, Mutex, TryLockError};
@@ -159,8 +159,8 @@ impl DeviceManager {
                 }
             };
 
-            let devices = lamzuctl::list_devices()?;
-            let device = lamzuctl::select_device(&devices, selector.as_deref())?;
+            let devices = lamzu_core::list_devices()?;
+            let device = lamzu_core::select_device(&devices, selector.as_deref())?;
             let mut controller = DeviceController::new()?;
             controller.connect_path(&device.path)?;
 
@@ -187,8 +187,8 @@ impl DeviceManager {
 }
 
 /// List devices for the Property Inspector's device dropdown
-pub async fn list_devices() -> Result<Vec<lamzuctl::DeviceInfo>> {
-    tokio::task::spawn_blocking(lamzuctl::list_devices)
+pub async fn list_devices() -> Result<Vec<lamzu_core::DeviceInfo>> {
+    tokio::task::spawn_blocking(lamzu_core::list_devices)
         .await
         .context("device task panicked")?
 }

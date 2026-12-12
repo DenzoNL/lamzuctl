@@ -379,20 +379,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "lamzuctl"
+name = "lamzu-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hidapi",
+ "serde",
+]
+
+[[package]]
+name = "lamzu-streamdeck"
 version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
- "clap",
- "colored",
- "comfy-table",
  "futures-util",
- "hidapi",
+ "lamzu-core",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "lamzuctl"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "colored",
+ "comfy-table",
+ "lamzu-core",
 ]
 
 [[package]]

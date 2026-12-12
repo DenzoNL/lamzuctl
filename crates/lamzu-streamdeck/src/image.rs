@@ -1,7 +1,7 @@
 //! SVG button images.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lamzuctl::BatteryStatus;
+use lamzu_core::BatteryStatus;
 
 /// Render a 144x144 button with a big title and, if `battery` is given, a
 /// battery-level bar filling from the bottom plus a percentage footer.
