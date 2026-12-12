@@ -1,6 +1,229 @@
 # lamzuctl
 
-A command-line tool and Stream Deck plugin for controlling Lamzu gaming mice on Windows.
+A small, native configurator for Lamzu mice: a desktop app, a tray icon, a Stream Deck plugin and a CLI, all sharing one background agent, with no browser and no web driver.
+
+![lamzuctl, dark theme](docs/screenshots/app-dark.png)
+
+> **Unofficial.** Not affiliated with Lamzu. See the [disclaimer](#disclaimer).
+
+## Features
+
+- **Desktop app.** Profiles, DPI stages (values, X/Y split, LED colours), polling rate, lift-off distance, debounce, motion sync, angle snapping, ripple control, angle tune, sensor mode and sleep time. Changes are written as you make them and confirmed by reading them back, so there is no Save button. Ctrl+Z / Ctrl+Shift+Z undo and redo, and Ctrl+R re-reads the mouse. It shows only what the mouse reports, and a sleeping mouse shows its last known values read-only.
+- **Tray icon.** Battery in the tooltip, plus a menu to switch profile or DPI stage and open the app. The menu and icon follow the Windows light/dark theme.
+- **Stream Deck plugin.** Profile, DPI and Status keys, with an optional battery bar. Keys update from the mouse's own events and never poll.
+- **CLI.** Read and write every setting from a terminal or script. Exit code 2 means the mouse is asleep.
+
+## Screenshots
+
+| Light theme | Tray menu |
+|---|---|
+| ![Main window, light theme](docs/screenshots/app-light.png) | ![Tray menu](docs/screenshots/tray-menu.png) |
+
+| Editing a DPI stage | Mouse asleep |
+|---|---|
+| ![Editing a DPI stage inline](docs/screenshots/dpi-editing.png) | ![Mouse asleep: last known values, read-only](docs/screenshots/asleep.png) |
+
+Stream Deck keys: profile and DPI with the battery bar, the Status key, a charging mouse, and a sleeping one.
+
+![Stream Deck keys](docs/screenshots/stream-deck-keys.png)
+
+The screenshots come from the simulated mouse (`lamzud --mock`). The Stream Deck keys are the plugin's own SVG key images, rendered outside Stream Deck.
+
+## Installation
+
+There are no installer or prebuilt binaries for this version yet. A Windows installer (agent, app and CLI) and a GitHub release with the Stream Deck plugin are planned. For now, build from source.
+
+### Requirements
+
+- Windows 10 or 11 (the app needs DirectX 11)
+- Rust 1.92 or newer (`lamzud` needs 1.92 for `tray-icon`; the rest of the workspace builds with 1.89)
+
+### Build
+
+```powershell
+git clone https://github.com/DenzoNL/lamzuctl
+cd lamzuctl
+cargo build --release -p lamzud -p lamzu-app -p lamzuctl
+```
+
+This builds three binaries in `target\release\`:
+
+| Binary | What it is |
+|---|---|
+| `lamzud.exe` | The background agent: owns the mouse, shows the tray icon |
+| `lamzu-app.exe` | The desktop app |
+| `lamzuctl.exe` | The CLI |
+
+Keep `lamzud.exe` and `lamzu-app.exe` in the same folder: the app starts the agent from next to itself when the agent isn't running, and the tray's "Open lamzuctl…" starts the app the same way. The app is a large binary (~30 MB) because it bundles its GPU UI toolkit. The agent is small.
+
+The agent doesn't register itself to start at login yet; the installer will. Until then, put a shortcut to `lamzud.exe` in `shell:startup` if you want it always running.
+
+### Stream Deck plugin
+
+The plugin needs `lamzud`. It never opens the mouse itself.
+
+```powershell
+.\build-plugin.ps1          # release build; -Debug for a debug build
+```
+
+This creates `io.github.denzonl.lamzuctl.streamDeckPlugin`. Double-click it to install it, then find the "Lamzu" category in the Stream Deck action list. The plugin does not contain `lamzud`.
+
+When the agent isn't running, keys show "lamzuctl" with a warning sign. Pressing one starts `lamzud`, looking for it in this order:
+
+1. the `LAMZUD_PATH` environment variable
+2. the install folder set in the key's settings
+3. `%LOCALAPPDATA%\Programs\lamzuctl`
+4. `PATH`
+
+If it can't be found, the press opens the releases page. Keys showing "Update lamzuctl" mean the agent and plugin speak different protocol versions. Keys created with plugin 1.x ("Mouse Control") keep working.
+
+## Usage
+
+### App and tray
+
+Run `lamzud.exe` (or just `lamzu-app.exe`, which starts it). The tray icon stays when the app is closed. The app's profile bar is the mouse's active profile: selecting profile 3 makes it active on the mouse.
+
+### Stream Deck
+
+1. Drag a Profile, DPI or Status action to a key.
+2. Profile: "Cycle profiles" (tick the ones to cycle through; none means all) or "Switch to profile".
+3. DPI: "Cycle stages", "Switch to stage", "Next stage" or "Previous stage".
+4. Optional: tick "Show as background bar" for a battery indicator.
+
+A sleeping mouse dims the keys and shows "asleep"; they update as soon as it wakes.
+
+### CLI
+
+`lamzuctl` uses the running agent when there is one, and otherwise opens the mouse directly. With no command it runs `info`. (Output below is from the simulated mouse.)
+
+```console
+> lamzuctl info
+ Device        Simulated Maya X
+ Firmware      0.0.0.18 (dongle 0.0.0.18)
+ Profile       1 of 3
+ Polling Rate  1000 Hz
+ Battery       100%
+
+ Stage  DPI
+ 1      400
+ 2      800   [active]
+ 3      1600
+...
+
+> lamzuctl set dpi 1600                  # switch to the stage set to 1600 DPI (or: set dpi 3)
+DPI stage set to 3 (1600 DPI)
+
+> lamzuctl set dpi-stages 400,800,1600,3200
+DPI stages: 400, 800, 1600, 3200 (profile 1)
+
+> lamzuctl set polling-rate 4000
+Polling Rate: 4000 Hz (profile 1)
+
+> lamzuctl set --profile 3 motion-sync off   # write to another profile without switching to it
+Motion Sync: Off (profile 3)
+
+> lamzuctl set profile 2
+Profile set to 2
+
+> lamzuctl get battery
+Battery: 100%
+```
+
+Other commands: `list`, `profiles` and `agent status`. `get` and `set` also cover `lod`, `debounce`, `motion-sync`, `angle-snap`, `angle-tune`, `ripple`, `performance-mode`, `20k-fps`, `xy-split` and `sleep`, and `set` has `dpi-color`, `dpi-count` and `dpi-value`. `lamzuctl --help` and `lamzuctl set --help` list them all. Every `set` is read back from the mouse before it reports success.
+
+| Option / variable | Effect |
+|---|---|
+| `--device <D>` | Pick a device: index from `list`, a name substring, or a PID such as `001c` |
+| `--direct` | Open the mouse directly even when the agent is running |
+| `LAMZUCTL_AGENT_ONLY=1` | Never fall back to direct access |
+| `LAMZU_TRACE=1` | Print every HID command's status bytes to stderr (direct access) |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Error (no device, invalid argument, HID failure, …) |
+| 2 | Mouse not responding: asleep, off or out of range. The receiver still answers, but only with "not ready" (status 0xA0). |
+
+## How it works
+
+```
+ lamzu-app ──┐
+ Stream Deck ┼── named pipe, JSON-RPC ──▶  lamzud  ──── HID ────▶  receiver / mouse
+ lamzuctl ───┘   \\.\pipe\lamzuctl-<SID>   (tray)   ◀── events ──
+                                              ▲
+ lamzuctl --direct ─────────── HID (fallback, with a file lock) ─┘
+```
+
+`lamzud` is a per-user background process (no service, no admin rights) that also draws the tray icon. It is the only thing that talks to the mouse in normal use. The app, the Stream Deck plugin and the CLI go through it over a named pipe that only the current user can open, speaking newline-delimited JSON-RPC.
+
+Why an agent:
+
+- **Nothing fights over the mouse.** Without it, the app and the Stream Deck plugin would each poll the mouse, and their requests would interleave on the same HID interface. With one owner, every transaction is serialised in one place, and every client sees the same state.
+- **It's event-driven.** The mouse pushes events (DPI button, battery, sleep and wake, link) on a second HID interface. The agent applies them to its state and pushes the new state to subscribed clients, so a DPI change on the mouse shows in the app, the tray and on the Stream Deck at once. There is no polling loop, only a health read every two minutes.
+- **It's small.** No GPU context, no window. The app is a separate process that can be closed, crash or be upgraded without the tray or the Stream Deck losing state.
+
+See [docs/FOOTPRINT.md](docs/FOOTPRINT.md) for measured resource use.
+
+### Workspace
+
+| Crate | Purpose |
+|---|---|
+| `lamzu-core` | HID protocol, device discovery, per-model capability table, simulated mouse |
+| `lamzu-ipc` | IPC messages and client; the protocol's single source of truth |
+| `lamzud` | Agent: device worker, event listener, IPC server, tray icon |
+| `lamzu-app` | Desktop app (gpui, via gpui-kit); IPC client only |
+| `lamzu-streamdeck` | Stream Deck plugin; IPC client only |
+| `lamzuctl` | CLI; IPC client with direct-HID fallback |
+
+## Supported devices
+
+Tested: **Lamzu Maya X** (original, PID `0x001C`) with the 8K dongle.
+
+`lamzu-core` has capability entries for other Lamzu models (VIDs `0x373E` and `0x37B0`), derived from the official web app's model list, but none of them has been tried on hardware. The original Atlantis (VID `0x3554`) uses a different protocol and is not supported.
+
+Have another Lamzu mouse? See [Adding a mouse](docs/ADDING_A_MOUSE.md): how to capture its IDs, run the read-only probe and test safely.
+
+## Platform status
+
+| Platform | Status |
+|---|---|
+| Windows 10/11 | Tested and used daily |
+| Linux | Designed for (Unix socket IPC, KSNI tray, udev rule planned), but never compiled |
+| macOS | Designed for, but never compiled; the agent's tray loop isn't written yet |
+
+Known issues on Windows: the title bar follows the OS theme even when the app's theme is pinned, and the agent doesn't yet register itself to start at login.
+
+## Development
+
+```powershell
+cargo test --workspace --all-features
+```
+
+Tests never touch real hardware: they use the simulated mouse, and the Stream Deck plugin's integration tests start `lamzud --mock` on a private pipe.
+
+To work on the UI without a mouse, run a simulated agent on its own pipe and point the app at it:
+
+```powershell
+$env:LAMZU_IPC_ENDPOINT = '\\.\pipe\lamzuctl-dev'
+cargo run -p lamzud -- --mock
+# in another terminal, with the same LAMZU_IPC_ENDPOINT:
+$env:LAMZU_NO_SPAWN = '1'; $env:LAMZU_THEME = 'dark'
+cargo run -p lamzu-app
+```
+
+`--mock` scenarios: `LAMZU_MOCK_SLEEP_AFTER_S=n` (falls asleep after n seconds), `LAMZU_MOCK_ABSENT=1` (no device), `LAMZU_MOCK_WRITE_DELAY_MS=n` (slow writes), `LAMZU_MOCK_REJECT_WRITES=1` (every write fails its read-back), `LAMZU_MOCK_QUIET=1` (no simulated battery drain or DPI presses). `lamzu-app --gallery` shows every UI component in every state.
+
+Logs: the agent writes `%LOCALAPPDATA%\lamzuctl\logs\lamzud.log` (`lamzud --verbose` also logs to stderr), and the Stream Deck plugin writes `%TEMP%\lamzu-streamdeck.log`.
+
+## Contributing
+
+Bug reports and pull requests are welcome via [GitHub Issues](https://github.com/DenzoNL/lamzuctl/issues). Useful reading:
+
+- [PROTOCOL.md](PROTOCOL.md): the reverse-engineered HID protocol, with what was verified on hardware
+- [docs/SPEC.md](docs/SPEC.md): product spec, architecture, IPC protocol and milestones
+- [docs/ADDING_A_MOUSE.md](docs/ADDING_A_MOUSE.md): supporting a new model
+
+If you test on real hardware, write only to a spare profile, and read it back and restore it afterwards.
 
 ## Disclaimer
 
@@ -8,179 +231,11 @@ A command-line tool and Stream Deck plugin for controlling Lamzu gaming mice on 
 >
 > - This project is **not affiliated with, endorsed by, or associated with Lamzu** in any way
 > - This software interacts with your mouse hardware through reverse-engineered HID protocols
-> - **Use at your own risk** — while care has been taken to ensure safety, unintended bugs could potentially affect your device
+> - **Use at your own risk**: while care has been taken to ensure safety, unintended bugs could potentially affect your device
 > - The authors are **not liable for any damages** resulting from the use of this software
 > - This project was developed with AI assistance (Claude)
 >
 > By using this software, you acknowledge and accept these terms.
-
-## Features
-
-### Command-Line Tool (`lamzuctl`)
-- View and switch between profiles (1-3)
-- View and change DPI stages
-- Configure DPI values per stage
-- Monitor battery level and charging status
-- List connected Lamzu devices
-
-### Stream Deck Plugin
-- **Profile** — Switch to a profile, or cycle through selected profiles
-- **DPI** — Switch to a DPI stage, cycle stages, or step up/down
-- **Status** — Battery level (as a bar) and current DPI
-- **Battery Bar** — Optional battery indicator as the background of Profile/DPI keys
-- Keys update instantly from the mouse's own events; nothing polls
-
-The plugin is a thin client of the lamzuctl agent (`lamzud`), which owns the
-mouse. **It requires lamzud to be installed**; see below.
-
-## Supported Devices
-
-Currently tested with:
-- Lamzu Maya X (with 8K dongle)
-
-Other Lamzu mice may work but are untested.
-
-## Installation
-
-### Stream Deck Plugin
-
-1. Install lamzuctl (including the `lamzud` agent) from [Releases](https://github.com/DenzoNL/lamzuctl/releases)
-2. Download the latest `.streamDeckPlugin` file from the same page
-3. Double-click to install via Stream Deck
-4. Find the "Lamzu" category in the Stream Deck action list
-
-Plugin 2.x talks only to `lamzud`; it never opens the mouse itself. If the
-agent isn't running, keys show "lamzuctl" with a warning sign; pressing one
-starts `lamzud` (looked up via the `LAMZUD_PATH` environment variable, the
-install folder set in the key's settings, `%LOCALAPPDATA%\Programs\lamzuctl`,
-then `PATH`) or, if it can't be found, opens the releases page. Keys showing
-"Update lamzuctl" mean the agent and plugin speak different protocol
-versions. Keys created with plugin 1.x ("Mouse Control") keep working.
-
-### Command-Line Tool
-
-Download the pre-built binary from [Releases](https://github.com/DenzoNL/lamzuctl/releases) or build from source.
-
-## Usage
-
-### CLI Examples
-
-```bash
-# List connected devices
-lamzuctl list
-
-# Show device info (profile, polling rate, DPI, battery, sensor settings)
-lamzuctl info
-
-# List all profiles
-lamzuctl profiles
-
-# Switch to profile 2
-lamzuctl set profile 2
-
-# Set DPI stage 3 on the current profile
-lamzuctl set dpi 3
-
-# Switch to whichever stage is set to 1600 DPI
-lamzuctl set dpi 1600
-
-# Show battery level
-lamzuctl get battery
-
-# Target a specific device (index from `list`, name substring, or PID)
-lamzuctl --device dongle info
-
-# Check whether the mouse is awake (see exit codes below)
-lamzuctl get status
-```
-
-### Exit codes
-
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 1 | Error (no device, invalid argument, HID failure, ...) |
-| 2 | Mouse not responding — asleep, powered off, or out of range. The dongle still answers in this state, but only with a "not ready" status (0xA0) and no data, so it is reported separately instead of as an error or as "Battery: 0%". |
-
-### Stream Deck
-
-1. Drag a Profile, DPI or Status action to a key
-2. Profile: choose "Cycle profiles" (check the ones to cycle through; none = all) or
-   "Switch to profile"
-3. DPI: choose "Cycle stages", "Switch to stage", "Next stage" or "Previous stage"
-4. Optional: enable "Show as background bar" for a battery indicator
-
-## Building from Source
-
-### Requirements
-
-- Rust 1.89+
-- Windows 10+
-
-### Build
-
-The repository is a Cargo workspace:
-
-| Crate | Path | Output |
-|-------|------|--------|
-| `lamzu-core` | `crates/lamzu-core` | Library: HID protocol, device discovery, device database |
-| `lamzuctl` | `crates/lamzuctl` | `lamzuctl` CLI binary |
-| `lamzu-streamdeck` | `crates/lamzu-streamdeck` | `lamzu-streamdeck` plugin binary, an IPC client of `lamzud` (assets in `crates/lamzu-streamdeck/assets`) |
-
-```bash
-# CLI only
-cargo build --release -p lamzuctl
-
-# Stream Deck plugin binary
-cargo build --release -p lamzu-streamdeck
-
-# Package Stream Deck plugin (release build; pass -Debug for a debug build)
-.\build-plugin.ps1
-
-# Run tests
-cargo test --workspace --all-features
-```
-
-The packaged plugin will be created as `io.github.denzonl.lamzuctl.streamDeckPlugin`.
-It does not contain `lamzud`; install that separately.
-
-The plugin's integration tests start `lamzud --mock` on a private pipe (they
-build it with a nested `cargo build` into the test target directory, or use
-`LAMZUD_TEST_BIN`), so they never touch a running agent or a real mouse.
-
-## Tracing HID status bytes
-
-Set `LAMZU_TRACE=1` to print every command's device/category/opcode, the
-status bytes read back and the outcome to stderr, e.g.
-`LAMZU_TRACE=1 lamzuctl info` (PowerShell: `$env:LAMZU_TRACE=1; lamzuctl info`).
-All `get`/`info`/`profiles` commands are read-only.
-
-## Troubleshooting the Stream Deck plugin
-
-The plugin logs to `%TEMP%\lamzu-streamdeck.log` (rotated to `.log.old` at 1 MB).
-
-- **Keys show "lamzuctl" with a warning sign**: the `lamzud` agent isn't running. Press the key
-  to start it; the plugin reconnects on its own (retrying every 1 to 30 seconds).
-- **Keys show "Update lamzuctl"**: the agent is older or newer than the plugin understands.
-- **Keys are dimmed with "asleep"**: the receiver is connected but the mouse is asleep, off, or
-  out of range. Move the mouse; the keys update as soon as it wakes.
-- **Keys show "no mouse"**: the agent found no Lamzu receiver or cable.
-- The agent logs to `%LOCALAPPDATA%\lamzuctl\logs\lamzud.log`.
-
-## Technical Notes
-
-- The HID protocol was reverse-engineered for interoperability purposes
-- The Stream Deck plugin never polls: it subscribes to the agent's state notifications and tells
-  the agent whether any of its keys are visible
-- Device communication uses HID feature reports on the control interface
-- A wireless receiver answers requests even when the mouse is asleep, but keeps reporting "not ready" (status 0xA0);
-  the library reports this as `lamzu_core::Error::MouseAsleep`
-
-## Reporting Issues
-
-Please report bugs and issues via [GitHub Issues](https://github.com/DenzoNL/lamzuctl/issues).
-
-For security vulnerabilities, please open a GitHub issue or contact the maintainer directly.
 
 ## License
 
