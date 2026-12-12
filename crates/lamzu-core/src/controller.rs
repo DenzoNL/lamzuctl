@@ -1,5 +1,7 @@
 //! Device controller for communicating with Lamzu mice
 
+use std::cell::Cell;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::device::list_devices;
@@ -21,6 +23,8 @@ pub struct DeviceController<T: Transport = HidTransport> {
     /// Whether to wait between send and receive and between retries.
     /// Disabled only for fixture tests.
     delays: bool,
+    /// Replies accepted through the status compatibility fallback.
+    compat_accepts: Cell<u32>,
 }
 
 impl DeviceController<HidTransport> {
@@ -30,6 +34,7 @@ impl DeviceController<HidTransport> {
             transport: None,
             lock: None,
             delays: true,
+            compat_accepts: Cell::new(0),
         })
     }
 
@@ -61,6 +66,7 @@ impl<T: Transport> DeviceController<T> {
             transport: Some(transport),
             lock: None,
             delays: true,
+            compat_accepts: Cell::new(0),
         }
     }
 
@@ -94,11 +100,19 @@ impl<T: Transport> DeviceController<T> {
     /// without resending, up to `NOT_READY_REREADS` times. A status above
     /// 0xA1, or a finished reply to a different command (category or opcode
     /// echo mismatch, e.g. left over from another process), means: resend.
-    /// After `MAX_SENDS` sends, fail with [`Error::StaleResponse`] rather
-    /// than parsing an unfinished reply as data.
+    ///
+    /// After `MAX_SENDS` sends, the last reply is still accepted if its
+    /// status is in 0xA0..=0xAF and its echo matches (compatibility with
+    /// earlier behavior, pending hardware verification; counted in
+    /// [`Self::compat_accepts`]). Otherwise fail with
+    /// [`Error::StaleResponse`] rather than parsing an unfinished reply.
+    ///
+    /// Set `LAMZU_TRACE=1` to log every command's status bytes to stderr.
     fn send_and_receive(&self, command: &[u8; 64]) -> Result<Response> {
         check_command_allowed(command)?;
         let transport = self.transport.as_ref().ok_or(Error::Disconnected)?;
+        let mut trace = Trace::new(command);
+        let mut last = Vec::new();
 
         for _ in 0..MAX_SENDS {
             // Serialize each send + read sequence against other processes:
@@ -113,14 +127,21 @@ impl<T: Transport> DeviceController<T> {
             let mut send_buf = [0u8; 65];
             send_buf[1..].copy_from_slice(command);
             transport.send_feature_report(&send_buf)?;
+            trace.sends += 1;
             self.sleep(response_delay(command));
 
             let mut rereads = 0;
             loop {
                 let mut recv_buf = [0u8; 65];
                 let len = transport.get_feature_report(&mut recv_buf)?;
-                match classify_reply(command, recv_buf[..len].to_vec()) {
-                    Reply::Ready(response) => return Ok(response),
+                let bytes = recv_buf[..len].to_vec();
+                trace.statuses.push(reply_status(&bytes));
+                last.clone_from(&bytes);
+                match classify_reply(command, bytes) {
+                    Reply::Ready(response) => {
+                        trace.finish("ready");
+                        return Ok(response);
+                    }
                     Reply::NotReady if rereads < NOT_READY_REREADS => {
                         rereads += 1;
                         self.sleep(REREAD_INTERVAL);
@@ -130,10 +151,23 @@ impl<T: Transport> DeviceController<T> {
             }
         }
 
+        if let Some(response) = compat_response(command, &last) {
+            self.compat_accepts.set(self.compat_accepts.get() + 1);
+            trace.finish("accepted (compat: status != 0xA1, echo matches)");
+            return Ok(response);
+        }
+        trace.finish("stale");
         Err(Error::StaleResponse {
             expected_category: command_category(command),
             expected_opcode: command_opcode(command),
         })
+    }
+
+    /// How many replies were accepted through the 0xA0..=0xAF compatibility
+    /// fallback (see [`Self::send_and_receive`]). Non-zero values are worth
+    /// reporting: they show which status bytes the hardware really uses.
+    pub fn compat_accepts(&self) -> u32 {
+        self.compat_accepts.get()
     }
 
     /// Send a read command and return its validated response, detecting a
@@ -635,3 +669,47 @@ impl<T: Transport> DeviceController<T> {
 
 #[cfg(test)]
 mod tests;
+
+/// Per-command status trace, printed to stderr when `LAMZU_TRACE` is set to
+/// anything but empty or `0`.
+struct Trace {
+    device: u8,
+    category: u8,
+    opcode: u8,
+    sends: u32,
+    statuses: Vec<u8>,
+}
+
+impl Trace {
+    fn new(command: &[u8; 64]) -> Self {
+        Self {
+            device: command_device(command),
+            category: command_category(command),
+            opcode: command_opcode(command),
+            sends: 0,
+            statuses: Vec::new(),
+        }
+    }
+
+    fn enabled() -> bool {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED
+            .get_or_init(|| std::env::var("LAMZU_TRACE").is_ok_and(|v| !v.is_empty() && v != "0"))
+    }
+
+    fn finish(&self, outcome: &str) {
+        if Self::enabled() {
+            let statuses: Vec<String> = self.statuses.iter().map(|s| format!("{s:02X}")).collect();
+            eprintln!(
+                "lamzu-trace dev={:02X} cat={:02X} op={:02X} sends={} reads={} status=[{}] -> {}",
+                self.device,
+                self.category,
+                self.opcode,
+                self.sends,
+                self.statuses.len(),
+                statuses.join(" "),
+                outcome
+            );
+        }
+    }
+}

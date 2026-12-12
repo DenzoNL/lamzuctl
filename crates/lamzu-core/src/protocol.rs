@@ -45,6 +45,16 @@
 //!   report again *without* resending, up to [`NOT_READY_REREADS`] times.
 //! - above `0xA1`: rejected/busy; resend the command.
 //!
+//! Compatibility fallback: an older hardware note says the Maya X 8K
+//! "returns markers like 0xA0, 0xA1, 0xA2, 0xA3 depending on the command",
+//! and earlier versions of this crate accepted 0xA0..=0xAF. Until that is
+//! checked on hardware, a reply whose status is in 0xA0..=0xAF and whose
+//! category and opcode echo match is still accepted once all retries are
+//! exhausted (see [`compat_response`]).
+//! TODO: confirm which status bytes really occur (PROTOCOL.md §15 hardware
+//! checklist; run read-only CLI commands with `LAMZU_TRACE=1`) and drop the
+//! fallback if only 0xA1 is ever final.
+//!
 //! The web app's "hidIndex = 1" case (everything one byte to the left) is a
 //! WebHID artifact on platforms that strip the report ID. hidapi always keeps
 //! the report ID, so that layout never applies here.
@@ -118,6 +128,9 @@ pub(crate) const NOT_READY_REREADS: u32 = 30;
 
 /// Wait between re-reads of a not-ready reply (the web app's `commonDelay`).
 pub(crate) const REREAD_INTERVAL: Duration = Duration::from_millis(15);
+
+/// Status bytes accepted by the compatibility fallback.
+const STATUS_COMPAT: std::ops::RangeInclusive<u8> = 0xA0..=0xAF;
 
 /// How many times to send a command before giving up.
 pub(crate) const MAX_SENDS: u32 = 5;
@@ -249,19 +262,37 @@ pub(crate) enum Reply {
     Resend,
 }
 
+/// Status byte of a raw reply (0 if missing).
+pub(crate) fn reply_status(bytes: &[u8]) -> u8 {
+    bytes.get(LAYOUT.status).copied().unwrap_or(0)
+}
+
+fn echo_matches(command: &[u8; 64], bytes: &[u8]) -> bool {
+    bytes.get(LAYOUT.category) == Some(&command_category(command))
+        && bytes.get(LAYOUT.opcode) == Some(&command_opcode(command))
+}
+
+/// Compatibility fallback for the last reply after all retries: accept a
+/// status in 0xA0..=0xAF if the category and opcode echo match.
+pub(crate) fn compat_response(command: &[u8; 64], bytes: &[u8]) -> Option<Response> {
+    (STATUS_COMPAT.contains(&reply_status(bytes)) && echo_matches(command, bytes)).then(|| {
+        Response {
+            bytes: bytes.to_vec(),
+            opcode: command_opcode(command),
+        }
+    })
+}
+
 /// Classify a reply read back after sending `command`.
 pub(crate) fn classify_reply(command: &[u8; 64], bytes: Vec<u8>) -> Reply {
-    let at = |i: usize| bytes.get(i).copied();
-    let status = at(LAYOUT.status).unwrap_or(0);
+    let status = reply_status(&bytes);
     if status < STATUS_READY {
         return Reply::NotReady;
     }
     if status > STATUS_READY {
         return Reply::Resend;
     }
-    if at(LAYOUT.category) != Some(command_category(command))
-        || at(LAYOUT.opcode) != Some(command_opcode(command))
-    {
+    if !echo_matches(command, &bytes) {
         // A finished reply, but to some other command (e.g. from another
         // process, or left over from before): ask again.
         return Reply::Resend;
@@ -389,6 +420,19 @@ mod tests {
             classify_reply(&lod_cmd(), vec![]),
             Reply::NotReady
         ));
+    }
+
+    #[test]
+    fn compat_fallback() {
+        // 0xA0 / 0xA2 / 0xAF with a matching echo: accepted as a last resort.
+        for status in [0xA0, 0xA2, 0xAF] {
+            assert!(compat_response(&lod_cmd(), &reply(status, 0x01, 0x88)).is_some());
+        }
+        // Echo mismatch or a status outside 0xA0..=0xAF: never.
+        assert!(compat_response(&lod_cmd(), &reply(0xA2, 0x00, 0x88)).is_none());
+        assert!(compat_response(&lod_cmd(), &reply(0xA2, 0x01, 0x80)).is_none());
+        assert!(compat_response(&lod_cmd(), &reply(0xB0, 0x01, 0x88)).is_none());
+        assert!(compat_response(&lod_cmd(), &reply(0x00, 0x01, 0x88)).is_none());
     }
 
     #[test]

@@ -129,6 +129,13 @@ cargo test --workspace --all-features
 
 The packaged plugin will be created as `io.github.denzonl.lamzuctl.streamDeckPlugin`.
 
+## Tracing HID status bytes
+
+Set `LAMZU_TRACE=1` to print every command's device/category/opcode, the
+status bytes read back and the outcome to stderr, e.g.
+`LAMZU_TRACE=1 lamzuctl info` (PowerShell: `$env:LAMZU_TRACE=1; lamzuctl info`).
+All `get`/`info`/`profiles` commands are read-only.
+
 ## Troubleshooting the Stream Deck plugin
 
 The plugin logs to `%TEMP%\lamzu-streamdeck.log` (rotated to `.log.old` at 1 MB).

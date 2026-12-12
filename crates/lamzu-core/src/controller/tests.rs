@@ -241,6 +241,31 @@ fn not_ready_status_is_reread_without_resending() {
 }
 
 #[test]
+fn persistent_a2_with_matching_echo_is_accepted_for_compat() {
+    let good = response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 55]);
+    let mock = MockTransport::new().on(
+        (M, CATEGORY_GENERAL, OP_GET_BATTERY, 0),
+        with_status(good, 0xA2),
+    );
+    let c = controller(mock);
+    assert_eq!(c.get_battery().unwrap().percentage, 55);
+    assert_eq!(c.transport().unwrap().sends.get(), MAX_SENDS as usize);
+    assert_eq!(c.compat_accepts(), 1);
+}
+
+#[test]
+fn persistent_a2_with_wrong_echo_is_stale() {
+    let other = response(M, CATEGORY_CONFIG, OP_GET_POLLING_RATE, &[1, 0x40]);
+    let mock = MockTransport::new().on(
+        (M, CATEGORY_GENERAL, OP_GET_BATTERY, 0),
+        with_status(other, 0xA2),
+    );
+    let c = controller(mock);
+    assert!(matches!(c.get_battery(), Err(Error::StaleResponse { .. })));
+    assert_eq!(c.compat_accepts(), 0);
+}
+
+#[test]
 fn rejected_status_is_resent() {
     let good = response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 55]);
     let mock = MockTransport::new()
