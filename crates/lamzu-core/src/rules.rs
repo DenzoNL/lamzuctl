@@ -5,6 +5,7 @@
 //! CLI, a GUI and a background agent apply the same rules. Nothing here
 //! talks to a device.
 
+use crate::device_db::{Capabilities, Connection, MODELS};
 use crate::error::{Error, Result};
 use crate::types::{DEFAULT_PROFILE_COUNT, DpiStage, PerformanceMode};
 
@@ -51,6 +52,128 @@ pub fn check_dpi_stage(stage: u8) -> Result<()> {
             "DPI stage {stage} out of range (1-{MAX_DPI_STAGES})"
         )))
     }
+}
+
+/// Why 20K FPS cannot be turned on in High-Speed mode.
+pub const RULE_20K_FPS_NEEDS_COMPETITION: &str =
+    "20K FPS requires Competition mode; set the performance mode to Competition first";
+
+/// Highest DPI accepted for a device without a known model.
+pub const FALLBACK_MAX_DPI: u16 = 30000;
+
+fn invalid(message: String) -> Error {
+    Error::InvalidArgument(message)
+}
+
+/// Check a polling rate against the model's options for this connection
+/// (when both are known) and return its raw code.
+pub fn check_polling_rate(
+    hz: u16,
+    caps: Option<&Capabilities>,
+    connection: Option<Connection>,
+) -> Result<u8> {
+    let code =
+        polling_rate_code(hz).ok_or_else(|| invalid(format!("unknown polling rate {hz} Hz")))?;
+    if let (Some(caps), Some(connection)) = (caps, connection) {
+        let options = caps.polling_rates(connection);
+        if !options.contains(&hz) {
+            return Err(invalid(format!(
+                "{hz} Hz is not available on this connection (options: {})",
+                join(options.iter().map(|hz| format!("{hz}")))
+            )));
+        }
+    }
+    Ok(code)
+}
+
+/// Check a lift-off distance against the model's options and return its raw
+/// code.
+pub fn check_lod(mm: f32, caps: Option<&Capabilities>) -> Result<u8> {
+    let code = lod_code(mm).ok_or_else(|| invalid(format!("invalid lift-off distance {mm} mm")))?;
+    if let Some(caps) = caps
+        && !caps.lod_mm.iter().any(|&o| lod_code(o) == Some(code))
+    {
+        return Err(invalid(format!(
+            "{mm} mm is not a lift-off option of this model (options: {})",
+            join(caps.lod_mm.iter().map(|mm| format!("{mm}")))
+        )));
+    }
+    Ok(code)
+}
+
+/// Check a debounce time.
+pub fn check_debounce(ms: u8) -> Result<()> {
+    if DEBOUNCE_RANGE_MS.contains(&ms) {
+        Ok(())
+    } else {
+        Err(invalid(format!("debounce {ms} ms out of range (0-15)")))
+    }
+}
+
+/// Check an angle-tune value.
+pub fn check_angle_tune(degrees: i8) -> Result<()> {
+    if ANGLE_TUNE_RANGE.contains(&degrees) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "angle tune {degrees} out of range (-30-30)"
+        )))
+    }
+}
+
+/// Check a sleep time against the model's options (or, for an unknown
+/// model, against every known option set).
+pub fn check_sleep_time(seconds: u16, caps: Option<&Capabilities>) -> Result<()> {
+    let ok = match caps {
+        Some(caps) => caps.sleep_times_s.contains(&seconds),
+        None => MODELS
+            .iter()
+            .any(|m| m.capabilities.sleep_times_s.contains(&seconds)),
+    };
+    if ok {
+        Ok(())
+    } else {
+        let options = caps.map_or_else(
+            || "see the model's sleep options".to_string(),
+            |c| join(c.sleep_times_s.iter().map(|s| format!("{s}"))),
+        );
+        Err(invalid(format!(
+            "sleep time {seconds} s is not an option (seconds: {options})"
+        )))
+    }
+}
+
+/// Check a DPI stage count (1..=[`MAX_DPI_STAGES`]).
+pub fn check_stage_count(count: usize) -> Result<()> {
+    if (1..=usize::from(MAX_DPI_STAGES)).contains(&count) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{count} DPI stages out of range (1-{MAX_DPI_STAGES})"
+        )))
+    }
+}
+
+/// Highest DPI for the model (or [`FALLBACK_MAX_DPI`]).
+pub fn max_dpi(caps: Option<&Capabilities>) -> u16 {
+    caps.map_or(FALLBACK_MAX_DPI, |c| c.max_dpi)
+}
+
+/// Check both axes of a DPI stage: `MIN_DPI..=max_dpi`, a multiple of
+/// [`DPI_STEP`].
+pub fn check_dpi(stage: DpiStage, max_dpi: u16) -> Result<()> {
+    for v in [stage.x, stage.y] {
+        if !(MIN_DPI..=max_dpi).contains(&v) || v % DPI_STEP != 0 {
+            return Err(invalid(format!(
+                "DPI {v} invalid (must be {MIN_DPI}-{max_dpi} in steps of {DPI_STEP})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn join(items: impl Iterator<Item = String>) -> String {
+    items.collect::<Vec<_>>().join(", ")
 }
 
 /// Raw polling-rate code for a rate in Hz (new protocol, VID 0x373E /
@@ -179,6 +302,32 @@ mod tests {
             assert!((decode_lod(code) - mm).abs() < 1e-6, "{code:#x}");
         }
         assert_eq!(lod_code(0.0), None);
+    }
+
+    #[test]
+    fn capability_checks() {
+        let maya_x = crate::lookup_device(0x373E, 0x001E)
+            .and_then(|d| d.model())
+            .map(|m| &m.capabilities);
+        let dongle = Some(Connection::Dongle8K);
+        assert_eq!(check_polling_rate(8000, maya_x, dongle).unwrap(), 0x80);
+        assert!(check_polling_rate(250, maya_x, dongle).is_err());
+        // Unknown model: any encodable rate.
+        assert_eq!(check_polling_rate(250, None, None).unwrap(), 0x04);
+        assert!(check_polling_rate(300, None, None).is_err());
+        assert_eq!(check_lod(0.7, maya_x).unwrap(), 0x87);
+        assert!(check_lod(1.7, maya_x).is_err());
+        assert_eq!(check_lod(1.7, None).unwrap(), 0x17);
+        assert!(check_sleep_time(10, maya_x).is_ok());
+        assert!(check_sleep_time(1200, maya_x).is_err());
+        assert!(check_sleep_time(1200, None).is_ok());
+        assert!(check_sleep_time(11, None).is_err());
+        assert!(check_debounce(15).is_ok() && check_debounce(16).is_err());
+        assert!(check_angle_tune(-30).is_ok() && check_angle_tune(-31).is_err());
+        assert!(check_stage_count(5).is_ok() && check_stage_count(6).is_err());
+        assert!(check_dpi(DpiStage { x: 50, y: 30000 }, 30000).is_ok());
+        assert!(check_dpi(DpiStage { x: 30050, y: 800 }, 30000).is_err());
+        assert!(check_dpi(DpiStage { x: 800, y: 810 }, 30000).is_err());
     }
 
     #[test]

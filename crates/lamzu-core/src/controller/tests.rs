@@ -24,9 +24,7 @@ const CAPTURES: &[(u8, u8, u8, u8, &str)] = &[
     (2, 0x00, 0x85, 0, "a1 00 02 01 00 85 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
     // polling p1: 0x01 = 1000 Hz
     (2, 0x01, 0x80, 1, "a1 00 02 02 01 80 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
-    // DPI table p3: 5 stages 400/800/1600/3200/6400. The capture stops at
-    // index 23; the rest (0c 80 and stage 5 = 19 00 19 00) is filled in.
-    (2, 0x01, 0x81, 3, "a1 00 02 16 01 81 03 05 01 90 01 90 03 20 03 20 06 40 06 40 0c 80 0c 80 19 00 19 00"),
+    (2, 0x01, 0x81, 3, DPI_TABLE_P3),
     // active stage p1: 2
     (2, 0x01, 0x82, 1, "a1 00 02 02 01 82 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
     // DPI colors p1
@@ -45,6 +43,18 @@ const CAPTURES: &[(u8, u8, u8, u8, &str)] = &[
     (2, 0x01, 0x93, 1, "a1 00 02 02 01 93 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
     (2, 0x01, 0x94, 1, "a1 00 02 02 01 94 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
 ];
+
+/// DPI table of profile 3, full 64-byte reply (examples/dump.rs): 5 stages
+/// 400/800/1600/3200/6400, unused slot 6 and everything after it zero. The
+/// length echo 0x16 is 2 + 4 * count, not the 0x0A that was sent.
+#[rustfmt::skip]
+const DPI_TABLE_P3: &str = concat!(
+    "a1 00 02 16 01 81 03 05 01 90 01 90 03 20 03 20 06 40 06 40 0c 80 0c 80 19 00 19 00 ",
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ",
+    "00 00 00 00 00 00 00 00",
+);
+
+mod setters;
 
 /// Turn a capture line into a 65-byte hidapi buffer.
 fn capture_bytes(hex: &str) -> Vec<u8> {
@@ -108,6 +118,9 @@ fn golden_dpi() {
     let c = controller(maya_x());
     assert_eq!(c.get_polling_rate(1).unwrap(), 1000);
     assert_eq!(c.get_active_dpi_stage(1).unwrap(), 2);
+    assert_eq!(DPI_TABLE_P3.split_whitespace().count(), 64);
+    let table = c.read_dpi_table(3).unwrap();
+    assert_eq!((table.count, table.slots[5]), (5, DpiStage { x: 0, y: 0 }));
     let stages = c.get_dpi_stages(3, 6).unwrap();
     let xy: Vec<_> = stages.iter().map(|s| (s.x, s.y)).collect();
     assert_eq!(
@@ -309,7 +322,7 @@ fn every_mouse_getter_reports_asleep() {
         (M, CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION, 0),
         (M, CATEGORY_CONFIG, OP_GET_MOTION_SYNC, 1),
         (M, CATEGORY_CONFIG, OP_GET_POLLING_RATE, 1),
-        (M, CATEGORY_CONFIG, OP_SET_ACTIVE_DPI, 1),
+        (M, CATEGORY_CONFIG, OP_GET_DPI_STAGES, 1),
     ];
     let mock = keys
         .into_iter()
@@ -437,9 +450,9 @@ fn setters_validate_ranges_before_sending() {
     for result in [
         c.set_profile(0),
         c.set_profile(DEFAULT_PROFILE_COUNT + 1),
-        c.set_dpi_stage(1, 0),
-        c.set_dpi_stage(1, 6),
-        c.set_dpi_stage(9, 1),
+        c.set_dpi_stage(1, 0).map(drop),
+        c.set_dpi_stage(1, 6).map(drop),
+        c.set_dpi_stage(9, 1).map(drop),
     ] {
         assert!(matches!(result, Err(Error::InvalidArgument(_))));
     }

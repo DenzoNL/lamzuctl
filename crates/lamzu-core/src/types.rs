@@ -86,6 +86,57 @@ impl std::fmt::Display for PerformanceMode {
     }
 }
 
+/// One writable per-profile setting with its value, for
+/// [`crate::DeviceController::apply`]. Profile reset and the active profile
+/// are deliberately not part of it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum Setting {
+    /// Active DPI stage (1-based).
+    ActiveDpiStage(u8),
+    /// The whole DPI stage table; its length is the stage count (1..=5).
+    DpiStages(Vec<DpiStage>),
+    /// Number of DPI stages (1..=5); new stages get default values.
+    DpiStageCount(u8),
+    /// The value of one DPI stage (1-based).
+    DpiStageValue {
+        /// Stage, 1-based.
+        stage: u8,
+        /// New X and Y DPI.
+        dpi: DpiStage,
+    },
+    /// LED colour of one DPI stage (1-based).
+    DpiColor {
+        /// Stage, 1-based.
+        stage: u8,
+        /// New colour.
+        rgb: RgbColor,
+    },
+    /// Polling rate in Hz.
+    PollingRate(u16),
+    /// Lift-off distance in millimeters.
+    LiftOff(f32),
+    /// Debounce time in milliseconds.
+    Debounce(u8),
+    /// Motion sync.
+    MotionSync(bool),
+    /// Angle snapping.
+    AngleSnap(bool),
+    /// Angle tune in degrees.
+    AngleTune(i8),
+    /// Ripple control.
+    Ripple(bool),
+    /// High-Speed or Competition.
+    PerformanceMode(PerformanceMode),
+    /// 20K FPS (Competition mode only).
+    Fps20k(bool),
+    /// Sleep timeout in seconds.
+    SleepTime(u16),
+    /// Separate X/Y DPI.
+    XySplit(bool),
+}
+
 /// Firmware version information
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

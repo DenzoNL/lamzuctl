@@ -97,16 +97,35 @@ pub(crate) mod mock {
     /// Key identifying a command: (device ID, category, opcode, first param).
     pub(crate) type Key = (u8, u8, u8, u8);
 
+    /// How the mock reacts to write commands (opcode bit 7 clear).
+    #[derive(Default, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Writes {
+        /// Only canned responses (an unknown write reads back zeros).
+        #[default]
+        Canned,
+        /// Acknowledge every write by echoing it with status 0xA1, but keep
+        /// answering reads from the canned table (a device that ignores
+        /// writes).
+        Ignore,
+        /// Acknowledge every write and make the matching read (same
+        /// category, opcode | 0x80, same profile byte) return the written
+        /// payload from then on, like a device that stores it.
+        Store,
+    }
+
     #[derive(Default)]
     pub(crate) struct MockTransport {
         responses: RefCell<HashMap<Key, Vec<u8>>>,
         /// Returned (in order) before consulting `responses`.
         queued: RefCell<VecDeque<Vec<u8>>>,
         last_command: RefCell<Vec<u8>>,
+        writes: Writes,
         pub(crate) sends: Cell<usize>,
         pub(crate) reads: Cell<usize>,
         /// Commands that were sent, as (device, category, opcode, param).
         pub(crate) log: RefCell<Vec<Key>>,
+        /// Full 65-byte buffers of every command sent.
+        pub(crate) sent: RefCell<Vec<Vec<u8>>>,
     }
 
     impl MockTransport {
@@ -118,6 +137,38 @@ pub(crate) mod mock {
         pub(crate) fn on(self, key: Key, response: Vec<u8>) -> Self {
             self.responses.borrow_mut().insert(key, response);
             self
+        }
+
+        /// Choose how writes are handled (see [`Writes`]).
+        pub(crate) fn writes(mut self, writes: Writes) -> Self {
+            self.writes = writes;
+            self
+        }
+
+        /// Full buffers of the write commands sent so far, in order.
+        pub(crate) fn sent_writes(&self) -> Vec<Vec<u8>> {
+            self.sent
+                .borrow()
+                .iter()
+                .filter(|b| b[6] & 0x80 == 0)
+                .cloned()
+                .collect()
+        }
+
+        fn handle_write(&self, data: &[u8]) {
+            let (device, category, opcode, param) = Self::key_of(data);
+            if self.writes == Writes::Canned || opcode & 0x80 != 0 {
+                return;
+            }
+            let mut echo = data.to_vec();
+            echo.resize(65, 0);
+            echo[1] = 0xA1;
+            let mut responses = self.responses.borrow_mut();
+            responses.insert((device, category, opcode, param), echo.clone());
+            if self.writes == Writes::Store {
+                echo[6] = opcode | 0x80;
+                responses.insert((device, category, opcode | 0x80, param), echo);
+            }
         }
 
         /// Return `response` for the next read, whatever was sent.
@@ -136,7 +187,9 @@ pub(crate) mod mock {
         fn send_feature_report(&self, data: &[u8]) -> Result<()> {
             self.sends.set(self.sends.get() + 1);
             self.log.borrow_mut().push(Self::key_of(data));
+            self.sent.borrow_mut().push(data.to_vec());
             *self.last_command.borrow_mut() = data.to_vec();
+            self.handle_write(data);
             Ok(())
         }
 

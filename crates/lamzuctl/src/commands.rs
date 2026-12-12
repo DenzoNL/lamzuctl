@@ -426,6 +426,114 @@ pub mod get {
         println!("Performance Mode: {}", mode);
         Ok(())
     }
+
+    pub fn ripple(device_selector: Option<&str>) -> Result<()> {
+        let controller = connect_to_device(device_selector)?;
+        let profile = controller.get_profile()?;
+        let enabled = controller.get_ripple_control(profile)?;
+        println!("Ripple Control: {}", on_off(enabled));
+        Ok(())
+    }
+
+    pub fn fps_20k(device_selector: Option<&str>) -> Result<()> {
+        let controller = connect_to_device(device_selector)?;
+        let profile = controller.get_profile()?;
+        let enabled = controller.get_extreme_20k_fps(profile)?;
+        println!("20K FPS: {}", on_off(enabled));
+        Ok(())
+    }
+
+    pub fn xy_split(device_selector: Option<&str>) -> Result<()> {
+        let controller = connect_to_device(device_selector)?;
+        let profile = controller.get_profile()?;
+        let enabled = controller.get_xy_split(profile)?;
+        println!("X/Y Split: {}", on_off(enabled));
+        Ok(())
+    }
+
+    pub fn sleep(device_selector: Option<&str>) -> Result<()> {
+        let controller = connect_to_device(device_selector)?;
+        let profile = controller.get_profile()?;
+        match controller.get_sleep_time(profile)? {
+            Some(seconds) => println!("Sleep: {}", format_seconds(seconds)),
+            None => println!("Sleep: disabled"),
+        }
+        Ok(())
+    }
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// "60 s", "5 min", "30 min".
+fn format_seconds(seconds: u16) -> String {
+    if seconds >= 60 && seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+/// Parse "800" or "800x400" into a DPI stage.
+pub fn parse_stage(s: &str) -> Result<lamzu_core::DpiStage> {
+    let s = s.trim();
+    let (x, y) = s.split_once(['x', 'X']).unwrap_or((s, s));
+    let parse = |v: &str| {
+        v.trim()
+            .parse::<u16>()
+            .map_err(|_| anyhow::anyhow!("invalid DPI value '{v}'"))
+    };
+    Ok(lamzu_core::DpiStage {
+        x: parse(x)?,
+        y: parse(y)?,
+    })
+}
+
+/// Parse a comma-separated list of stages ("400,800,1600x800").
+pub fn parse_stages(s: &str) -> Result<Vec<lamzu_core::DpiStage>> {
+    s.split(',').map(parse_stage).collect()
+}
+
+/// Parse "FF0000", "#ff0000" or "0xff0000".
+pub fn parse_color(s: &str) -> Result<lamzu_core::RgbColor> {
+    let hex = s.trim().trim_start_matches('#').trim_start_matches("0x");
+    if hex.len() != 6 {
+        anyhow::bail!("invalid colour '{s}': expected 6 hex digits, e.g. FF0000");
+    }
+    let v = u32::from_str_radix(hex, 16)
+        .map_err(|_| anyhow::anyhow!("invalid colour '{s}': expected 6 hex digits"))?;
+    let [_, r, g, b] = v.to_be_bytes();
+    Ok(lamzu_core::RgbColor::new(r, g, b))
+}
+
+/// Describe a setting as read back from the device.
+fn describe(setting: &lamzu_core::Setting) -> String {
+    use lamzu_core::Setting;
+    match setting {
+        Setting::ActiveDpiStage(s) => format!("Active DPI stage: {s}"),
+        Setting::DpiStages(stages) => format!(
+            "DPI stages: {}",
+            stages.iter().map(format_dpi).collect::<Vec<_>>().join(", ")
+        ),
+        Setting::DpiStageCount(n) => format!("DPI stage count: {n}"),
+        Setting::DpiStageValue { stage, dpi } => {
+            format!("DPI stage {stage}: {}", format_dpi(dpi))
+        }
+        Setting::DpiColor { stage, rgb } => format!("DPI stage {stage} colour: {rgb}"),
+        Setting::PollingRate(hz) => format!("Polling Rate: {hz} Hz"),
+        Setting::LiftOff(mm) => format!("LOD: {mm} mm"),
+        Setting::Debounce(ms) => format!("Debounce: {ms} ms"),
+        Setting::MotionSync(on) => format!("Motion Sync: {}", on_off(*on)),
+        Setting::AngleSnap(on) => format!("Angle Snap: {}", on_off(*on)),
+        Setting::AngleTune(d) => format!("Angle Tune: {d}°"),
+        Setting::Ripple(on) => format!("Ripple Control: {}", on_off(*on)),
+        Setting::PerformanceMode(m) => format!("Performance Mode: {m}"),
+        Setting::Fps20k(on) => format!("20K FPS: {}", on_off(*on)),
+        Setting::SleepTime(s) => format!("Sleep: {}", format_seconds(*s)),
+        Setting::XySplit(on) => format!("X/Y Split: {}", on_off(*on)),
+        other => format!("{other:?}"),
+    }
 }
 
 /// Set subcommands
@@ -453,9 +561,29 @@ pub mod set {
         Ok(())
     }
 
-    pub fn dpi(device_selector: Option<&str>, value: u16) -> Result<()> {
+    /// Write one setting to `profile` (default: the active profile) and
+    /// print the value read back.
+    pub fn apply(
+        device_selector: Option<&str>,
+        profile: Option<u8>,
+        setting: &lamzu_core::Setting,
+    ) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
+        let profile = match profile {
+            Some(p) => p,
+            None => controller.get_profile()?,
+        };
+        let applied = controller.apply(profile, setting)?;
+        println!("{} (profile {profile})", describe(&applied));
+        Ok(())
+    }
+
+    pub fn dpi(device_selector: Option<&str>, profile: Option<u8>, value: u16) -> Result<()> {
+        let controller = connect_to_device(device_selector)?;
+        let profile = match profile {
+            Some(p) => p,
+            None => controller.get_profile()?,
+        };
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
         let max_stage = dpi_stages.len() as u16;
 
@@ -488,5 +616,35 @@ pub mod set {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lamzu_core::{DpiStage, RgbColor};
+
+    #[test]
+    fn stages() {
+        assert_eq!(
+            parse_stages("400, 800x400").unwrap(),
+            [DpiStage { x: 400, y: 400 }, DpiStage { x: 800, y: 400 }]
+        );
+        assert!(parse_stages("400,,800").is_err());
+        assert!(parse_stage("abc").is_err());
+    }
+
+    #[test]
+    fn colors() {
+        assert_eq!(parse_color("#FF8000").unwrap(), RgbColor::new(255, 128, 0));
+        assert_eq!(parse_color("00ff00").unwrap(), RgbColor::new(0, 255, 0));
+        assert!(parse_color("FFF").is_err());
+        assert!(parse_color("GGGGGG").is_err());
+    }
+
+    #[test]
+    fn seconds() {
+        assert_eq!(format_seconds(10), "10 s");
+        assert_eq!(format_seconds(300), "5 min");
     }
 }
