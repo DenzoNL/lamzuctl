@@ -10,6 +10,8 @@ repository.workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
+# A simulated mouse (`lamzu_core::fake`) for tests and app development.
+fake-device = []
 
 [dependencies]
 hidapi.workspace = true

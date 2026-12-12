@@ -3,18 +3,8 @@
 use anyhow::Result;
 use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color, Table, presets::NOTHING};
-use lamzu_core::{DEFAULT_DPI_STAGE_COUNT, DeviceController};
 
-/// Connect to a device and return the controller
-pub fn connect_to_device(selector: Option<&str>) -> Result<DeviceController> {
-    let devices = lamzu_core::list_devices()?;
-    let device = lamzu_core::select_device(&devices, selector)?;
-
-    let mut controller = DeviceController::new()?;
-    controller.connect_path(&device.path)?;
-
-    Ok(controller)
-}
+use crate::source::Source;
 
 /// Helper to create a key-value table with no borders
 fn kv_table() -> Table {
@@ -110,28 +100,23 @@ fn rgb_to_color(color: &lamzu_core::RgbColor) -> Color {
 }
 
 /// Show device info summary
-pub fn info(device_selector: Option<&str>) -> Result<()> {
-    let devices = lamzu_core::list_devices()?;
-    let device = lamzu_core::select_device(&devices, device_selector)?;
-    let device_name = device.product_string.as_deref().unwrap_or("Unknown");
+pub fn info(src: &dyn Source) -> Result<()> {
+    let device_name = src.device_name();
 
-    let mut controller = DeviceController::new()?;
-    controller.connect_path(&device.path)?;
-
-    let profile = controller.get_profile()?;
-    let configured_profiles = controller.get_configured_profiles()?;
-    let polling_rate = controller.get_polling_rate(profile)?;
-    let battery = controller.get_battery()?;
-    let active_stage = controller.get_active_dpi_stage(profile)?;
-    let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-    let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
-    let mouse_fw = controller.get_firmware_version()?;
-    let dongle_fw = controller.get_dongle_firmware_version()?;
-    let sensor = controller.get_sensor_settings(profile)?;
+    let profile = src.profile()?;
+    let configured_profiles = src.configured_profiles()?;
+    let polling_rate = src.polling_rate(profile)?;
+    let battery = src.battery()?;
+    let active_stage = src.active_dpi_stage(profile)?;
+    let dpi_stages = src.dpi_stages(profile)?;
+    let colors = src.dpi_colors(profile, dpi_stages.len())?;
+    let mouse_fw = src.firmware()?;
+    let dongle_fw = src.dongle_firmware()?;
+    let sensor = src.sensor(profile)?;
 
     // Device info table
     let mut table = kv_table();
-    table.add_row(vec!["Device", device_name]);
+    table.add_row(vec!["Device", &device_name]);
     table.add_row(vec![
         "Firmware",
         &format!("{} (dongle {})", mouse_fw, dongle_fw),
@@ -201,11 +186,9 @@ pub fn info(device_selector: Option<&str>) -> Result<()> {
 }
 
 /// List all profiles
-pub fn profiles(device_selector: Option<&str>) -> Result<()> {
-    let controller = connect_to_device(device_selector)?;
-
-    let current_profile = controller.get_profile()?;
-    let profiles = controller.get_configured_profiles()?;
+pub fn profiles(src: &dyn Source) -> Result<()> {
+    let current_profile = src.profile()?;
+    let profiles = src.configured_profiles()?;
 
     println!("Profiles ({} configured):\n", profiles.len());
 
@@ -254,9 +237,8 @@ pub fn profiles(device_selector: Option<&str>) -> Result<()> {
 pub mod get {
     use super::*;
 
-    pub fn profile(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
+    pub fn profile(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
         println!("Profile: {}", profile);
         Ok(())
     }
@@ -265,9 +247,8 @@ pub mod get {
     ///
     /// Prints "Mouse: responding" and exits 0, or fails with
     /// Error::MouseAsleep (exit code 2) so scripts can poll the state.
-    pub fn status(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        if controller.is_mouse_responding()? {
+    pub fn status(src: &dyn Source) -> Result<()> {
+        if src.is_responding()? {
             println!("Mouse: responding");
             Ok(())
         } else {
@@ -275,20 +256,18 @@ pub mod get {
         }
     }
 
-    pub fn polling_rate(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let polling_rate = controller.get_polling_rate(profile)?;
+    pub fn polling_rate(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let polling_rate = src.polling_rate(profile)?;
         println!("Polling Rate: {} Hz", polling_rate);
         Ok(())
     }
 
-    pub fn dpi(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let active_stage = controller.get_active_dpi_stage(profile)?;
-        let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
-        let colors = controller.get_dpi_colors(profile, dpi_stages.len())?;
+    pub fn dpi(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let active_stage = src.active_dpi_stage(profile)?;
+        let dpi_stages = src.dpi_stages(profile)?;
+        let colors = src.dpi_colors(profile, dpi_stages.len())?;
 
         println!("DPI Configuration (Profile {}):\n", profile);
 
@@ -321,9 +300,8 @@ pub mod get {
         Ok(())
     }
 
-    pub fn battery(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let battery = controller.get_battery()?;
+    pub fn battery(src: &dyn Source) -> Result<()> {
+        let battery = src.battery()?;
         if battery.charging {
             println!("Battery: {}% (charging)", battery.percentage);
         } else {
@@ -332,19 +310,17 @@ pub mod get {
         Ok(())
     }
 
-    pub fn firmware(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let mouse_version = controller.get_firmware_version()?;
-        let dongle_version = controller.get_dongle_firmware_version()?;
+    pub fn firmware(src: &dyn Source) -> Result<()> {
+        let mouse_version = src.firmware()?;
+        let dongle_version = src.dongle_firmware()?;
         println!("Mouse Firmware:  {}", mouse_version);
         println!("Dongle Firmware: {}", dongle_version);
         Ok(())
     }
 
-    pub fn sensor(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let settings = controller.get_sensor_settings(profile)?;
+    pub fn sensor(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let settings = src.sensor(profile)?;
 
         println!("Sensor Settings (Profile {}):\n", profile);
 
@@ -379,82 +355,72 @@ pub mod get {
         Ok(())
     }
 
-    pub fn debounce(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let debounce = controller.get_debounce_time(profile)?;
+    pub fn debounce(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let debounce = src.debounce(profile)?;
         println!("Debounce: {} ms", debounce);
         Ok(())
     }
 
-    pub fn lod(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let lod = controller.get_lod(profile)?;
+    pub fn lod(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let lod = src.lod(profile)?;
         println!("LOD: {} mm", lod);
         Ok(())
     }
 
-    pub fn motion_sync(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let enabled = controller.get_motion_sync(profile)?;
+    pub fn motion_sync(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let enabled = src.motion_sync(profile)?;
         println!("Motion Sync: {}", if enabled { "On" } else { "Off" });
         Ok(())
     }
 
-    pub fn angle_snap(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let enabled = controller.get_angle_snap(profile)?;
+    pub fn angle_snap(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let enabled = src.angle_snap(profile)?;
         println!("Angle Snap: {}", if enabled { "On" } else { "Off" });
         Ok(())
     }
 
-    pub fn angle_tune(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let value = controller.get_angle_tune(profile)?;
+    pub fn angle_tune(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let value = src.angle_tune(profile)?;
         println!("Angle Tune: {}°", value);
         Ok(())
     }
 
-    pub fn performance_mode(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let mode = controller.get_performance_mode(profile)?;
+    pub fn performance_mode(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let mode = src.performance_mode(profile)?;
         println!("Performance Mode: {}", mode);
         Ok(())
     }
 
-    pub fn ripple(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let enabled = controller.get_ripple_control(profile)?;
+    pub fn ripple(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let enabled = src.ripple(profile)?;
         println!("Ripple Control: {}", on_off(enabled));
         Ok(())
     }
 
-    pub fn fps_20k(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let enabled = controller.get_extreme_20k_fps(profile)?;
+    pub fn fps_20k(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let enabled = src.fps_20k(profile)?;
         println!("20K FPS: {}", on_off(enabled));
         Ok(())
     }
 
-    pub fn xy_split(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        let enabled = controller.get_xy_split(profile)?;
+    pub fn xy_split(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        let enabled = src.xy_split(profile)?;
         println!("X/Y Split: {}", on_off(enabled));
         Ok(())
     }
 
-    pub fn sleep(device_selector: Option<&str>) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-        let profile = controller.get_profile()?;
-        match controller.get_sleep_time(profile)? {
+    pub fn sleep(src: &dyn Source) -> Result<()> {
+        let profile = src.profile()?;
+        match src.sleep_time(profile)? {
             Some(seconds) => println!("Sleep: {}", format_seconds(seconds)),
             None => println!("Sleep: disabled"),
         }
@@ -540,14 +506,12 @@ fn describe(setting: &lamzu_core::Setting) -> String {
 pub mod set {
     use super::*;
 
-    pub fn profile(device_selector: Option<&str>, id: u8) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
-
+    pub fn profile(src: &dyn Source, id: u8) -> Result<()> {
         // Validate just the requested profile rather than enumerating every
         // profile, which costs a HID round trip per setting per profile.
         lamzu_core::rules::check_profile(id)?;
 
-        if !controller.get_profile_info(id)?.is_configured() {
+        if !src.profile_info(id)?.is_configured() {
             anyhow::bail!(
                 "Profile {} is not configured on this device. Run `lamzuctl profiles` \
                  to see the configured profiles.",
@@ -555,7 +519,7 @@ pub mod set {
             );
         }
 
-        controller.set_profile(id)?;
+        src.set_profile(id)?;
         println!("Profile set to {}", id);
 
         Ok(())
@@ -564,27 +528,25 @@ pub mod set {
     /// Write one setting to `profile` (default: the active profile) and
     /// print the value read back.
     pub fn apply(
-        device_selector: Option<&str>,
+        src: &dyn Source,
         profile: Option<u8>,
         setting: &lamzu_core::Setting,
     ) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
         let profile = match profile {
             Some(p) => p,
-            None => controller.get_profile()?,
+            None => src.profile()?,
         };
-        let applied = controller.apply(profile, setting)?;
+        let applied = src.apply(profile, setting)?;
         println!("{} (profile {profile})", describe(&applied));
         Ok(())
     }
 
-    pub fn dpi(device_selector: Option<&str>, profile: Option<u8>, value: u16) -> Result<()> {
-        let controller = connect_to_device(device_selector)?;
+    pub fn dpi(src: &dyn Source, profile: Option<u8>, value: u16) -> Result<()> {
         let profile = match profile {
             Some(p) => p,
-            None => controller.get_profile()?,
+            None => src.profile()?,
         };
-        let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
+        let dpi_stages = src.dpi_stages(profile)?;
         let max_stage = dpi_stages.len() as u16;
 
         // A small number is a stage index; anything larger is a DPI value, which
@@ -609,7 +571,7 @@ pub mod set {
             }
         };
 
-        controller.set_dpi_stage(profile, stage)?;
+        src.apply(profile, &lamzu_core::Setting::ActiveDpiStage(stage))?;
         match lamzu_core::stage_at(&dpi_stages, stage) {
             Some(dpi) => println!("DPI stage set to {stage} ({} DPI)", format_dpi(&dpi)),
             None => println!("DPI stage set to {stage}"),

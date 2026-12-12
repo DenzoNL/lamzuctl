@@ -1,170 +1,158 @@
-//! lamzud — SPIKE E3: the tray half of the background agent (SPEC §4.2, §9).
+//! lamzud — the lamzuctl background agent (SPEC §4.2, §9).
 //!
-//! Plain process, no gpui, no device access. Shows a tray icon with the §9
-//! menu over FAKE state, enforces single-instance with a lock file (§4.4), and
-//! launches `lamzu-app` from next to its own executable.
+//! Owns the mouse (device worker + event thread), serves IPC clients and
+//! shows the tray icon. See the library docs for the thread layout.
+//!
+//! ```text
+//! lamzud [--mock] [--verbose]
+//!   --mock     serve a simulated Maya X instead of real hardware
+//!   --verbose  also log to stderr, at debug level
+//! ```
+//!
+//! `LAMZU_IPC_ENDPOINT` overrides the pipe/socket (and the instance lock is
+//! then per endpoint, so a development agent can run next to the real one).
 //!
 //! Event loop per platform:
 //! - Windows: a bare Win32 `GetMessageW` pump on the main thread (see
-//!   [`win32`]). tray-icon's hidden window lives on this thread.
-//! - Linux: tray-icon's `ksni` backend (StatusNotifierItem over D-Bus) runs its
-//!   own worker thread, so the main thread just blocks on the menu channel.
-//! - macOS (not built in this spike): tray-icon needs an `NSApplication` run
-//!   loop on the main thread, e.g. `objc2-app-kit`'s
+//!   [`win32`]). tray-icon's hidden window lives on this thread; agent state
+//!   changes wake the loop with a thread message.
+//! - Linux: tray-icon's `ksni` backend runs its own worker thread, so the
+//!   main thread blocks on a channel fed by menu events and state changes.
+//! - macOS (not built yet): tray-icon needs an `NSApplication` run loop on
+//!   the main thread, e.g. `objc2-app-kit`'s
 //!   `NSApplication::sharedApplication(mtm).run()` with the activation policy
-//!   set to `Accessory` (no Dock icon), quitting via `NSApp.stop`. The icon is
-//!   already passed as a template image (`with_icon_templated`).
+//!   set to `Accessory` (no Dock icon), quitting via `NSApp.stop`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod icon;
 mod instance;
+mod logging;
+mod tray;
+mod win_dark_menu;
 
 use std::process::Command;
+use std::time::Duration;
 
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{TrayIcon, TrayIconBuilder};
+use lamzud::{Agent, Timings};
+use tray_icon::menu::MenuEvent;
 
-/// Spike-only stand-in for the agent's `DeviceState`. Not real data.
-struct FakeState {
-    model: &'static str,
-    battery: u8,
-    profile: usize,
-    stage: usize,
-    stages: [u32; 5],
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct Args {
+    mock: bool,
+    verbose: bool,
 }
 
-impl FakeState {
-    fn tooltip(&self) -> String {
-        format!(
-            "{} · {}% · Profile {} · {} DPI",
-            self.model,
-            self.battery,
-            self.profile + 1,
-            self.stages[self.stage]
-        )
+fn parse_args() -> Args {
+    let mut args = Args {
+        mock: false,
+        verbose: false,
+    };
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--mock" => args.mock = true,
+            "--verbose" | "-v" => args.verbose = true,
+            "--version" | "-V" => {
+                println!("lamzud {VERSION}");
+                std::process::exit(0);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "lamzud {VERSION}: lamzuctl background agent\n\n\
+                     Usage: lamzud [--mock] [--verbose]\n\n  \
+                     --mock     serve a simulated Maya X instead of real hardware\n  \
+                     --verbose  also log to stderr, at debug level\n\n\
+                     LAMZU_IPC_ENDPOINT overrides the IPC pipe/socket."
+                );
+                std::process::exit(0);
+            }
+            other => {
+                eprintln!("lamzud: unknown argument '{other}' (try --help)");
+                std::process::exit(2);
+            }
+        }
     }
+    args
 }
 
-struct Tray {
-    state: FakeState,
-    icon: TrayIcon,
-    profiles: Vec<CheckMenuItem>,
-    stages: Vec<CheckMenuItem>,
-    open_id: MenuId,
-    quit_id: MenuId,
+fn fail(msg: String) -> ! {
+    log::error!("{msg}");
+    eprintln!("lamzud: {msg}");
+    std::process::exit(1);
 }
 
-/// What the loop should do after handling a menu event.
-enum Flow {
-    Continue,
-    Quit,
+fn main() {
+    let args = parse_args();
+    let log_path = logging::init(args.verbose);
+    log::info!(
+        "lamzud {VERSION} starting (pid {}, log {})",
+        std::process::id(),
+        log_path.display()
+    );
+
+    let endpoint = match lamzu_ipc::endpoint::endpoint() {
+        Ok(e) => e,
+        Err(e) => fail(format!("cannot determine IPC endpoint: {e}")),
+    };
+    let lock_name = match std::env::var_os(lamzu_ipc::endpoint::ENDPOINT_ENV) {
+        Some(_) => format!("lamzud-{}.lock", instance::sanitize(&endpoint)),
+        None => "lamzud.lock".to_string(),
+    };
+
+    // Held for the whole process lifetime; released by the OS on exit/crash.
+    let _instance = match instance::acquire(&lock_name) {
+        Ok(lock) => lock,
+        Err(instance::AcquireError::AlreadyRunning(path)) => {
+            fail(format!("already running (lock held: {})", path.display()))
+        }
+        Err(instance::AcquireError::Io(e)) => fail(format!("cannot create instance lock: {e}")),
+    };
+
+    let agent = if args.mock {
+        start_mock(&endpoint)
+    } else {
+        Agent::start(lamzud::HidBackend, &endpoint, VERSION, Timings::default())
+    };
+    let agent = match agent {
+        Ok(a) => a,
+        Err(e) => fail(format!("cannot listen on {endpoint}: {e}")),
+    };
+
+    run_tray(&agent);
+    log::info!("quitting");
+    agent.shutdown();
 }
 
-impl Tray {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let state = FakeState {
-            model: "Maya X",
-            battery: 72,
-            profile: 1,
-            stage: 1,
-            stages: [400, 800, 1600, 3200, 6400],
-        };
-
-        let menu = Menu::new();
-        let header = MenuItem::new(format!("{} · {}%", state.model, state.battery), false, None);
-        menu.append(&header)?;
-        menu.append(&PredefinedMenuItem::separator())?;
-
-        // muda has no radio item; check items with manual exclusivity instead.
-        let profiles: Vec<CheckMenuItem> = (0..3)
-            .map(|i| {
-                CheckMenuItem::with_id(
-                    format!("profile-{i}"),
-                    format!("Profile {}", i + 1),
-                    true,
-                    i == state.profile,
-                    None,
-                )
-            })
-            .collect();
-        for item in &profiles {
-            menu.append(item)?;
-        }
-        menu.append(&PredefinedMenuItem::separator())?;
-
-        let stages: Vec<CheckMenuItem> = state
-            .stages
-            .iter()
-            .enumerate()
-            .map(|(i, dpi)| {
-                CheckMenuItem::with_id(
-                    format!("stage-{i}"),
-                    format!("{dpi} DPI"),
-                    true,
-                    i == state.stage,
-                    None,
-                )
-            })
-            .collect();
-        for item in &stages {
-            menu.append(item)?;
-        }
-        menu.append(&PredefinedMenuItem::separator())?;
-
-        let open = MenuItem::with_id("open", "Open lamzuctl…", true, None);
-        let quit = MenuItem::with_id("quit", "Quit", true, None);
-        menu.append(&open)?;
-        menu.append(&quit)?;
-
-        let builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip(state.tooltip());
-        // Template image = macOS menu-bar convention (macOS-only API).
-        #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(icon::mouse_glyph()?);
-        #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_icon(icon::mouse_glyph()?);
-        let icon = builder.build()?;
-
-        Ok(Self {
-            state,
-            icon,
-            profiles,
-            stages,
-            open_id: open.into_id(),
-            quit_id: quit.into_id(),
-        })
-    }
-
-    fn handle(&mut self, event: &MenuEvent) -> Flow {
-        let id = event.id.as_ref();
-        if event.id == self.quit_id {
-            return Flow::Quit;
-        }
-        if event.id == self.open_id {
-            open_app();
-        } else if let Some(i) = id.strip_prefix("profile-").and_then(|s| s.parse().ok()) {
-            self.state.profile = i;
-        } else if let Some(i) = id.strip_prefix("stage-").and_then(|s| s.parse().ok()) {
-            self.state.stage = i;
-        }
-        self.sync();
-        Flow::Continue
-    }
-
-    /// Re-apply state to the menu (radio exclusivity) and tooltip.
-    fn sync(&self) {
-        for (i, item) in self.profiles.iter().enumerate() {
-            item.set_checked(i == self.state.profile);
-        }
-        for (i, item) in self.stages.iter().enumerate() {
-            item.set_checked(i == self.state.stage);
-        }
-        if let Err(e) = self.icon.set_tooltip(Some(self.state.tooltip())) {
-            eprintln!("lamzud: tooltip: {e}");
-        }
-    }
+/// Serve a simulated mouse that also produces events on a timer: battery
+/// drain every 20 s and a DPI button press every 30 s.
+fn start_mock(endpoint: &str) -> std::io::Result<Agent> {
+    let mouse = lamzu_core::fake::FakeMouse::new();
+    let driver = mouse.clone();
+    std::thread::Builder::new()
+        .name("lamzud-mock".into())
+        .spawn(move || {
+            let mut tick = 0u64;
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                tick += 1;
+                if tick.is_multiple_of(2) {
+                    let level = driver.battery();
+                    let next = if level <= 5 { 100 } else { level - 1 };
+                    driver.set_battery(next, false);
+                }
+                if tick.is_multiple_of(3) {
+                    driver.press_dpi_button();
+                }
+            }
+        })?;
+    log::info!("serving a simulated Maya X (--mock)");
+    Agent::start(
+        lamzud::FakeBackend::new(mouse),
+        endpoint,
+        VERSION,
+        Timings::default(),
+    )
 }
 
 /// "Open lamzuctl…": spawn the GUI binary that sits next to this one.
@@ -176,45 +164,63 @@ fn open_app() {
     match exe {
         Some(path) => {
             if let Err(e) = Command::new(&path).spawn() {
-                eprintln!("lamzud: could not start {}: {e}", path.display());
+                log::error!("could not start {}: {e}", path.display());
             }
         }
-        None => eprintln!("lamzud: cannot locate own executable"),
+        None => log::error!("cannot locate own executable"),
     }
 }
 
-fn main() {
-    // Held for the whole process lifetime; released by the OS on exit/crash.
-    let _instance = match instance::acquire() {
-        Ok(lock) => lock,
-        Err(instance::AcquireError::AlreadyRunning(path)) => {
-            eprintln!("lamzud is already running (lock held: {}).", path.display());
-            std::process::exit(1);
-        }
-        Err(instance::AcquireError::Io(e)) => {
-            eprintln!("lamzud: cannot create instance lock: {e}");
-            std::process::exit(1);
-        }
-    };
+fn current_view(agent: &Agent) -> tray::View {
+    let hub = agent.hub();
+    tray::view(hub.snapshot().as_ref(), &hub.devices())
+}
 
-    let mut tray = match Tray::new() {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("lamzud: cannot create tray icon: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    run_loop(&mut tray);
+/// Handle a menu click. Returns false to quit.
+fn on_menu(agent: &Agent, tray: &mut tray::Tray, event: &MenuEvent) -> bool {
+    match tray.handle(event) {
+        tray::Action::Quit => return false,
+        tray::Action::Open => open_app(),
+        tray::Action::Set(change) => agent.set(None, change),
+        tray::Action::None => {}
+    }
+    true
 }
 
 #[cfg(windows)]
-fn run_loop(tray: &mut Tray) {
+fn run_tray(agent: &Agent) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Dark/light context menu following the system theme; set before the
+    // menu is created.
+    win_dark_menu::follow_system_theme();
+    let mut tray = match tray::Tray::new(&current_view(agent)) {
+        Ok(t) => t,
+        Err(e) => fail(format!("cannot create tray icon: {e}")),
+    };
+
+    // State changes arrive on the device worker's thread: flag them and
+    // wake this thread's message loop.
+    let dirty = Arc::new(AtomicBool::new(true));
+    let flag = dirty.clone();
+    let thread = win32::current_thread();
+    agent.hub().watch(move || {
+        flag.store(true, Ordering::Release);
+        win32::wake(thread);
+    });
+
     // tray-icon queues menu events from its window procedure into a channel;
     // drain it after each dispatched message.
     win32::pump(|| {
+        if win_dark_menu::take_theme_change() {
+            let _ = tray.icon.set_icon(icon::mouse_glyph().ok());
+        }
+        if dirty.swap(false, Ordering::AcqRel) {
+            tray.show(&current_view(agent));
+        }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Flow::Quit = tray.handle(&event) {
+            if !on_menu(agent, &mut tray, &event) {
                 return false;
             }
         }
@@ -223,12 +229,41 @@ fn run_loop(tray: &mut Tray) {
 }
 
 #[cfg(not(windows))]
-fn run_loop(tray: &mut Tray) {
-    // KSNI (Linux) delivers events from its own thread. NOTE: on macOS this
-    // loop is not sufficient — see the crate docs.
-    while let Ok(event) = MenuEvent::receiver().recv() {
-        if let Flow::Quit = tray.handle(&event) {
-            break;
+fn run_tray(agent: &Agent) {
+    use std::sync::mpsc;
+
+    enum Msg {
+        Menu(MenuEvent),
+        Changed,
+    }
+    let mut tray = match tray::Tray::new(&current_view(agent)) {
+        Ok(t) => t,
+        Err(e) => fail(format!("cannot create tray icon: {e}")),
+    };
+    let (tx, rx) = mpsc::channel();
+    let menu_tx = std::sync::Mutex::new(tx.clone());
+    MenuEvent::set_event_handler(Some(move |e| {
+        let _ = menu_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Msg::Menu(e));
+    }));
+    let changed_tx = std::sync::Mutex::new(tx);
+    agent.hub().watch(move || {
+        let _ = changed_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Msg::Changed);
+    });
+    // NOTE: on macOS this loop is not sufficient — see the crate docs.
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            Msg::Changed => tray.show(&current_view(agent)),
+            Msg::Menu(event) => {
+                if !on_menu(agent, &mut tray, &event) {
+                    break;
+                }
+            }
         }
     }
 }
@@ -236,13 +271,30 @@ fn run_loop(tray: &mut Tray) {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win32 {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+        DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP,
     };
+
+    /// ID of the calling thread, for [`wake`].
+    pub fn current_thread() -> u32 {
+        // SAFETY: no preconditions.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    /// Wake `thread`'s message loop (from any thread).
+    pub fn wake(thread: u32) {
+        // SAFETY: posting a message with no pointers in it; failure (queue
+        // gone at shutdown) is harmless.
+        unsafe { PostThreadMessageW(thread, WM_APP, 0, 0) };
+    }
 
     /// Run the thread's message loop until `after_each` returns false or the
     /// queue receives WM_QUIT.
     pub fn pump(mut after_each: impl FnMut() -> bool) {
+        if !after_each() {
+            return;
+        }
         // SAFETY: MSG is plain old data; zeroed is a valid initial value.
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         loop {

@@ -471,7 +471,10 @@ fn not_connected() {
 
 /// The captured Maya X, extended to answer for all three profiles.
 fn maya_x_all_profiles() -> MockTransport {
-    let mut mock = maya_x();
+    let mut mock = maya_x().on(
+        (M, CATEGORY_CONFIG, OP_GET_XY_SPLIT, 1),
+        per_profile(CATEGORY_CONFIG, OP_GET_XY_SPLIT, 1, 0),
+    );
     for p in 1..=DEFAULT_PROFILE_COUNT {
         let stages = [p, 2, 0x01, 0x90, 0x01, 0x90, 0x03, 0x20, 0x03, 0x20];
         mock = mock
@@ -520,8 +523,8 @@ fn read_state_snapshot() {
     assert_eq!(state.dongle_firmware.unwrap().to_string(), "0.0.0.18");
 
     // One round trip per value: profile, 4 per profile, 8 sensor settings,
-    // sleep, battery, mouse and dongle firmware.
-    let expected = 1 + 4 * usize::from(DEFAULT_PROFILE_COUNT) + 8 + 1 + 1 + 2;
+    // X/Y split, sleep, battery, mouse and dongle firmware.
+    let expected = 1 + 4 * usize::from(DEFAULT_PROFILE_COUNT) + 8 + 1 + 1 + 1 + 2;
     assert_eq!(c.transport().unwrap().sends.get(), expected);
 }
 

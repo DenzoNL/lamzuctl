@@ -23,11 +23,26 @@ fn lock_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir)
 }
 
-/// Take the instance lock. The returned file must be kept alive.
-pub fn acquire() -> Result<File, AcquireError> {
+/// Make an endpoint usable as part of a file name.
+pub fn sanitize(endpoint: &str) -> String {
+    endpoint
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Take the instance lock `name` (a file name). The returned file must be
+/// kept alive.
+pub fn acquire(name: &str) -> Result<File, AcquireError> {
     let dir = lock_dir();
     std::fs::create_dir_all(&dir).map_err(AcquireError::Io)?;
-    let path = dir.join("lamzud.lock");
+    let path = dir.join(name);
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

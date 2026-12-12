@@ -1,6 +1,6 @@
 [package]
 name = "lamzud"
-description = "lamzuctl background agent. SPIKE E3: tray icon skeleton with fake data."
+description = "lamzuctl background agent: owns the mouse, serves IPC clients, shows the tray icon"
 version.workspace = true
 edition.workspace = true
 # tray-icon 0.28 declares rust-version 1.92.
@@ -9,7 +9,19 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# `lamzud --mock` and the in-process tests serve the simulated mouse.
+default = ["fake-device"]
+fake-device = ["lamzu-core/fake-device"]
+
 [dependencies]
+lamzu-core = { workspace = true, features = ["serde"] }
+lamzu-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log = { version = "0.4", features = ["std"] }
+# Same pin as lamzu-ipc.
+interprocess = "=2.4.11"
 # No default features: the default is the GTK3/libappindicator backend on Linux.
 tray-icon = { version = "=0.28.0", default-features = false }
 
@@ -21,7 +33,17 @@ tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"]
 [target.'cfg(windows)'.dependencies]
 # The tray needs a Win32 message loop on its thread; a bare GetMessage pump is
 # the lightest option (no winit/tao).
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+lamzu-core = { workspace = true, features = ["serde", "fake-device"] }
 
 # Workspace lints, except `unsafe_code` is `deny` instead of `forbid` so the
 # one Win32 message-pump module can `#[allow(unsafe_code)]`.

@@ -1,9 +1,15 @@
 //! CLI for lamzuctl
 
 mod commands;
+mod source;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use lamzu_ipc::{Client, ClientError, client_kind};
+
+use crate::source::Source;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
 #[command(name = "lamzuctl")]
@@ -15,6 +21,10 @@ struct Cli {
     /// Device to use (index from `list`, name substring, or PID like "001c")
     #[arg(short, long, global = true)]
     device: Option<String>,
+
+    /// Talk to the device directly, even when the lamzuctl agent is running
+    #[arg(long, global = true)]
+    direct: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -47,6 +57,18 @@ enum Commands {
         #[command(subcommand)]
         setting: SetCommands,
     },
+
+    /// The lamzuctl background agent (lamzud)
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCommands {
+    /// Show whether the agent is running (exit code 1 if not)
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -250,36 +272,96 @@ fn main() {
     }
 }
 
+/// Prefer the running agent (short connect timeout); fall back to direct
+/// HID access when it is not running, cannot serve the selected device, or
+/// speaks another protocol version.
+///
+/// `LAMZUCTL_AGENT_ONLY=1` disables the fallback (for testing against
+/// `lamzud --mock` without any risk of writing to real hardware).
+fn source(device: Option<&str>, direct: bool) -> Result<Box<dyn Source>> {
+    let agent_only = std::env::var_os("LAMZUCTL_AGENT_ONLY").is_some_and(|v| v != "0");
+    if agent_only && direct {
+        anyhow::bail!("--direct conflicts with LAMZUCTL_AGENT_ONLY");
+    }
+    if !direct {
+        match Client::connect(client_kind::CLI, VERSION) {
+            Ok(client) => {
+                if let Some(agent) = source::Agent::connect(client, device)? {
+                    return Ok(Box::new(agent));
+                }
+                if agent_only {
+                    anyhow::bail!("the agent does not serve that device (LAMZUCTL_AGENT_ONLY)");
+                }
+            }
+            Err(e) if agent_only => return Err(e.into()),
+            Err(ClientError::NotRunning(_)) => {}
+            Err(e) => eprintln!("warning: lamzuctl agent: {e}; using direct access"),
+        }
+    }
+    Ok(Box::new(source::Direct::connect(device)?))
+}
+
+fn agent_status() -> Result<()> {
+    match Client::connect(client_kind::CLI, VERSION) {
+        Ok(client) => {
+            let hello = client.hello();
+            println!(
+                "agent running, proto {}, v{}",
+                hello.proto, hello.agent_version
+            );
+            Ok(())
+        }
+        Err(ClientError::NotRunning(_)) => {
+            println!("not running");
+            std::process::exit(1);
+        }
+        Err(e @ ClientError::ProtocolMismatch { .. }) => {
+            println!("agent running, {e}");
+            std::process::exit(1);
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let device = cli.device.as_deref();
 
     // Default to Info command when no subcommand is given
     let command = cli.command.unwrap_or(Commands::Info);
+    let src = || source(device, cli.direct);
 
     match command {
+        // Enumeration only, no device transactions: always local.
         Commands::List => commands::list(),
-        Commands::Info => commands::info(device),
-        Commands::Profiles => commands::profiles(device),
-        Commands::Get { setting } => match setting {
-            GetCommands::Profile => commands::get::profile(device),
-            GetCommands::Status => commands::get::status(device),
-            GetCommands::PollingRate => commands::get::polling_rate(device),
-            GetCommands::Dpi => commands::get::dpi(device),
-            GetCommands::Battery => commands::get::battery(device),
-            GetCommands::Firmware => commands::get::firmware(device),
-            GetCommands::Sensor => commands::get::sensor(device),
-            GetCommands::Debounce => commands::get::debounce(device),
-            GetCommands::Lod => commands::get::lod(device),
-            GetCommands::MotionSync => commands::get::motion_sync(device),
-            GetCommands::AngleSnap => commands::get::angle_snap(device),
-            GetCommands::AngleTune => commands::get::angle_tune(device),
-            GetCommands::PerformanceMode => commands::get::performance_mode(device),
-            GetCommands::Ripple => commands::get::ripple(device),
-            GetCommands::Fps20k => commands::get::fps_20k(device),
-            GetCommands::XySplit => commands::get::xy_split(device),
-            GetCommands::Sleep => commands::get::sleep(device),
-        },
+        Commands::Agent {
+            command: AgentCommands::Status,
+        } => agent_status(),
+        Commands::Info => commands::info(&*src()?),
+        Commands::Profiles => commands::profiles(&*src()?),
+        Commands::Get { setting } => {
+            let src = src()?;
+            let device = &*src;
+            match setting {
+                GetCommands::Profile => commands::get::profile(device),
+                GetCommands::Status => commands::get::status(device),
+                GetCommands::PollingRate => commands::get::polling_rate(device),
+                GetCommands::Dpi => commands::get::dpi(device),
+                GetCommands::Battery => commands::get::battery(device),
+                GetCommands::Firmware => commands::get::firmware(device),
+                GetCommands::Sensor => commands::get::sensor(device),
+                GetCommands::Debounce => commands::get::debounce(device),
+                GetCommands::Lod => commands::get::lod(device),
+                GetCommands::MotionSync => commands::get::motion_sync(device),
+                GetCommands::AngleSnap => commands::get::angle_snap(device),
+                GetCommands::AngleTune => commands::get::angle_tune(device),
+                GetCommands::PerformanceMode => commands::get::performance_mode(device),
+                GetCommands::Ripple => commands::get::ripple(device),
+                GetCommands::Fps20k => commands::get::fps_20k(device),
+                GetCommands::XySplit => commands::get::xy_split(device),
+                GetCommands::Sleep => commands::get::sleep(device),
+            }
+        }
         Commands::Set { profile, setting } => {
             use lamzu_core::Setting;
             let setting = match setting {
@@ -287,9 +369,11 @@ fn run() -> Result<()> {
                     if profile.is_some() {
                         anyhow::bail!("--profile does not apply to `set profile`");
                     }
-                    return commands::set::profile(device, id);
+                    return commands::set::profile(&*src()?, id);
                 }
-                SetCommands::Dpi { stage } => return commands::set::dpi(device, profile, stage),
+                SetCommands::Dpi { stage } => {
+                    return commands::set::dpi(&*src()?, profile, stage);
+                }
                 SetCommands::DpiStages { stages } => {
                     Setting::DpiStages(commands::parse_stages(&stages)?)
                 }
@@ -314,7 +398,7 @@ fn run() -> Result<()> {
                 SetCommands::Sleep { seconds } => Setting::SleepTime(seconds),
                 SetCommands::XySplit { state } => Setting::XySplit(state),
             };
-            commands::set::apply(device, profile, &setting)
+            commands::set::apply(&*src()?, profile, &setting)
         }
     }
 }
@@ -338,6 +422,9 @@ mod tests {
             &["lamzuctl", "set", "performance-mode", "high-speed"],
             &["lamzuctl", "set", "dpi-stages", "400,800x400"],
             &["lamzuctl", "get", "sleep"],
+            &["lamzuctl", "--direct", "info"],
+            &["lamzuctl", "agent", "status"],
+            &["lamzuctl", "get", "battery", "--direct"],
         ] {
             Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }

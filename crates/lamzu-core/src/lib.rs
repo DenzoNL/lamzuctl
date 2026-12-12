@@ -8,6 +8,8 @@ mod device;
 mod device_db;
 mod error;
 mod events;
+#[cfg(feature = "fake-device")]
+pub mod fake;
 mod lock;
 mod protocol;
 pub mod rules;
@@ -24,6 +26,6 @@ pub use device::{
 pub use device_db::*;
 pub use error::{Error, Result};
 pub use events::{DeviceEvent, EVENT_REPORT_ID};
-pub use state::{DeviceState, ProfileState};
+pub use state::{DeviceState, EventEffect, ProfileState, SettingEffect};
 pub use transport::{HidTransport, Transport};
 pub use types::*;
