@@ -33,6 +33,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_window;
 mod icon;
 mod instance;
 mod logging;
@@ -44,6 +45,8 @@ use std::time::Duration;
 
 use lamzud::{Agent, Timings};
 use tray_icon::menu::MenuEvent;
+#[cfg(windows)]
+use tray_icon::{MouseButton, TrayIconEvent};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -128,6 +131,9 @@ fn main() {
     };
 
     run_tray(&agent);
+    // Tray "Quit" has already announced it; this covers a WM_QUIT or a
+    // failed tray loop, so clients never restart an agent that meant to go.
+    agent.hub().begin_shutdown(lamzu_ipc::shutdown_reason::TRAY);
     log::info!("quitting");
     agent.shutdown();
 }
@@ -195,7 +201,8 @@ fn start_mock(endpoint: &str) -> std::io::Result<Agent> {
     )
 }
 
-/// "Open lamzuctl…": spawn the GUI binary that sits next to this one.
+/// Tray double-click (Windows) or "Open lamzuctl…": bring the running app
+/// to the front, or start the GUI binary that sits next to this one.
 fn open_app() {
     let exe = std::env::current_exe().ok().and_then(|p| {
         p.parent()
@@ -203,6 +210,9 @@ fn open_app() {
     });
     match exe {
         Some(path) => {
+            if app_window::activate(&path) {
+                return;
+            }
             if let Err(e) = Command::new(&path).spawn() {
                 log::error!("could not start {}: {e}", path.display());
             }
@@ -216,12 +226,45 @@ fn current_view(agent: &Agent) -> tray::View {
     tray::view(hub.snapshot().as_ref(), &hub.devices())
 }
 
+/// This executable, for the "Start at login" Run value.
+fn own_exe() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()
+}
+
+/// Whether the Run value starts this executable.
+fn autostart_enabled() -> bool {
+    own_exe().is_some_and(|exe| lamzud::autostart::is_enabled(lamzud::autostart::VALUE_NAME, &exe))
+}
+
+fn set_autostart(enabled: bool) {
+    let Some(exe) = own_exe() else {
+        log::error!("cannot locate own executable");
+        return;
+    };
+    match lamzud::autostart::set_enabled(lamzud::autostart::VALUE_NAME, &exe, enabled) {
+        Ok(()) => log::info!(
+            "start at login {} ({})",
+            if enabled { "on" } else { "off" },
+            exe.display()
+        ),
+        Err(e) => log::error!("cannot change start at login: {e}"),
+    }
+}
+
 /// Handle a menu click. Returns false to quit.
 fn on_menu(agent: &Agent, tray: &mut tray::Tray, event: &MenuEvent) -> bool {
     match tray.handle(event) {
-        tray::Action::Quit => return false,
+        tray::Action::Quit => {
+            // Tell clients first, so the app doesn't start the agent again.
+            agent.hub().begin_shutdown(lamzu_ipc::shutdown_reason::TRAY);
+            return false;
+        }
         tray::Action::Open => open_app(),
         tray::Action::Set(change) => agent.set(None, change),
+        tray::Action::ToggleAutostart => {
+            set_autostart(!autostart_enabled());
+            tray.set_autostart(autostart_enabled());
+        }
         tray::Action::None => {}
     }
     true
@@ -235,7 +278,7 @@ fn run_tray(agent: &Agent) {
     // Dark/light context menu following the system theme; set before the
     // menu is created.
     win_dark_menu::follow_system_theme();
-    let mut tray = match tray::Tray::new(&current_view(agent)) {
+    let mut tray = match tray::Tray::new(&current_view(agent), autostart_enabled()) {
         Ok(t) => t,
         Err(e) => fail(format!("cannot create tray icon: {e}")),
     };
@@ -256,12 +299,27 @@ fn run_tray(agent: &Agent) {
         if win_dark_menu::take_theme_change() {
             let _ = tray.icon.set_icon(icon::mouse_glyph().ok());
         }
+        if agent.hub().shutdown_requested() {
+            // `agent.shutdown` from a client.
+            return false;
+        }
         if dirty.swap(false, Ordering::AcqRel) {
             tray.show(&current_view(agent));
         }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if !on_menu(agent, &mut tray, &event) {
                 return false;
+            }
+        }
+        // Icon events (clicks, hovers) queue up too; only a left double
+        // click means something.
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
+                open_app();
             }
         }
         true
@@ -276,7 +334,7 @@ fn run_tray(agent: &Agent) {
         Menu(MenuEvent),
         Changed,
     }
-    let mut tray = match tray::Tray::new(&current_view(agent)) {
+    let mut tray = match tray::Tray::new(&current_view(agent), autostart_enabled()) {
         Ok(t) => t,
         Err(e) => fail(format!("cannot create tray icon: {e}")),
     };
@@ -297,6 +355,9 @@ fn run_tray(agent: &Agent) {
     });
     // NOTE: on macOS this loop is not sufficient — see the crate docs.
     while let Ok(msg) = rx.recv() {
+        if agent.hub().shutdown_requested() {
+            break;
+        }
         match msg {
             Msg::Changed => tray.show(&current_view(agent)),
             Msg::Menu(event) => {

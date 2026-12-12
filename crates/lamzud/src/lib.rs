@@ -13,7 +13,13 @@
 //!
 //! The device worker is the only owner of the `DeviceController`; it
 //! answers each `set` with the snapshot after read-back.
+//!
+//! Quitting on purpose (tray "Quit", the `agent.shutdown` method) goes
+//! through [`Hub::begin_shutdown`]: subscribers get `agent.shutting_down`
+//! so they don't restart the agent, then the watchers wake the main loop,
+//! which sees [`Hub::shutdown_requested`] and exits.
 
+pub mod autostart;
 pub mod backend;
 pub mod hub;
 mod server;

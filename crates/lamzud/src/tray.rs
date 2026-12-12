@@ -1,7 +1,9 @@
 //! The tray icon and its menu (SPEC §9), built from the agent's snapshot.
 //!
-//! Menu: a header (model and battery), profile items 1..N, DPI stage items
-//! of the active profile, "Open lamzuctl…" and "Quit". muda has no radio
+//! Menu (right click only): a header (model and battery), profile items
+//! 1..N, DPI stage items of the active profile, "Start at login" (where
+//! supported) and "Quit". On Windows a double click on the icon opens the
+//! app; elsewhere (no double-click events) the menu has "Open lamzuctl…". muda has no radio
 //! items, so profiles and stages are check items kept exclusive by hand.
 //! The menu is rebuilt only when its shape changes (profile count, stage
 //! values); otherwise texts, checks and enabled states are updated in place.
@@ -135,6 +137,8 @@ pub enum Action {
     Open,
     /// Write a change to the mouse.
     Set(Change),
+    /// Flip "Start at login".
+    ToggleAutostart,
 }
 
 /// The tray icon and the menu items it owns.
@@ -145,12 +149,20 @@ pub struct Tray {
     stages: Vec<(u8, CheckMenuItem)>,
     open_id: MenuId,
     quit_id: MenuId,
+    autostart_id: MenuId,
+    /// "Start at login"; `None` where unsupported or before the first build.
+    autostart: Option<CheckMenuItem>,
+    autostart_on: bool,
     shown: Option<View>,
 }
 
 impl Tray {
-    pub fn new(initial: &View) -> Result<Self, Box<dyn std::error::Error>> {
-        let builder = TrayIconBuilder::new().with_tooltip(&initial.tooltip);
+    pub fn new(initial: &View, autostart_on: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        // Left click does nothing (a double click opens the app); the menu
+        // is on the right button, like every other tray icon.
+        let builder = TrayIconBuilder::new()
+            .with_tooltip(&initial.tooltip)
+            .with_menu_on_left_click(false);
         // Template image = macOS menu-bar convention (macOS-only API).
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_templated(icon::mouse_glyph()?);
@@ -164,6 +176,9 @@ impl Tray {
             stages: Vec::new(),
             open_id: MenuId::new("open"),
             quit_id: MenuId::new("quit"),
+            autostart_id: MenuId::new("autostart"),
+            autostart: None,
+            autostart_on,
             shown: None,
         };
         tray.show(initial);
@@ -218,12 +233,25 @@ impl Tray {
             menu.append(&PredefinedMenuItem::separator())?;
         }
 
-        menu.append(&MenuItem::with_id(
-            self.open_id.clone(),
-            "Open lamzuctl…",
-            true,
-            None,
-        ))?;
+        if !cfg!(windows) {
+            menu.append(&MenuItem::with_id(
+                self.open_id.clone(),
+                "Open lamzuctl…",
+                true,
+                None,
+            ))?;
+        }
+        if lamzud::autostart::supported() {
+            let item = CheckMenuItem::with_id(
+                self.autostart_id.clone(),
+                "Start at login",
+                true,
+                self.autostart_on,
+                None,
+            );
+            menu.append(&item)?;
+            self.autostart = Some(item);
+        }
         menu.append(&MenuItem::with_id(self.quit_id.clone(), "Quit", true, None))?;
         self.icon.set_menu(Some(Box::new(menu)));
         Ok(())
@@ -257,6 +285,14 @@ impl Tray {
         self.shown = Some(view.clone());
     }
 
+    /// Show "Start at login" as on or off.
+    pub fn set_autostart(&mut self, on: bool) {
+        self.autostart_on = on;
+        if let Some(item) = &self.autostart {
+            item.set_checked(on);
+        }
+    }
+
     /// Translate a menu click. Check items toggle themselves when clicked,
     /// so the current view is re-applied to keep them exclusive until the
     /// write's `state.changed` arrives.
@@ -266,6 +302,9 @@ impl Tray {
         }
         if event.id == self.open_id {
             return Action::Open;
+        }
+        if event.id == self.autostart_id {
+            return Action::ToggleAutostart;
         }
         let id = event.id.as_ref();
         let action = if let Some(p) = id.strip_prefix("profile-").and_then(|s| s.parse().ok()) {
