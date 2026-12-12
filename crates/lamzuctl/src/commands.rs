@@ -118,7 +118,7 @@ pub fn info(device_selector: Option<&str>) -> Result<()> {
     let mut controller = DeviceController::new()?;
     controller.connect_path(&device.path)?;
 
-    let profile = controller.active_profile()?;
+    let profile = controller.get_profile()?;
     let configured_profiles = controller.get_configured_profiles()?;
     let polling_rate = controller.get_polling_rate(profile)?;
     let battery = controller.get_battery()?;
@@ -204,7 +204,7 @@ pub fn info(device_selector: Option<&str>) -> Result<()> {
 pub fn profiles(device_selector: Option<&str>) -> Result<()> {
     let controller = connect_to_device(device_selector)?;
 
-    let current_profile = controller.active_profile()?;
+    let current_profile = controller.get_profile()?;
     let profiles = controller.get_configured_profiles()?;
 
     println!("Profiles ({} configured):\n", profiles.len());
@@ -256,7 +256,7 @@ pub mod get {
 
     pub fn profile(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         println!("Profile: {}", profile);
         Ok(())
     }
@@ -277,7 +277,7 @@ pub mod get {
 
     pub fn polling_rate(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let polling_rate = controller.get_polling_rate(profile)?;
         println!("Polling Rate: {} Hz", polling_rate);
         Ok(())
@@ -285,7 +285,7 @@ pub mod get {
 
     pub fn dpi(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let active_stage = controller.get_active_dpi_stage(profile)?;
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
         let colors = controller.get_dpi_colors(profile)?;
@@ -323,15 +323,7 @@ pub mod get {
 
     pub fn battery(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let mut battery = controller.get_battery()?;
-        if battery.percentage == 0 && !battery.charging {
-            // All-zero is also what the dongle reports while the mouse is
-            // asleep, or briefly while the device settles after a write from
-            // another process. Fail with Error::MouseAsleep when the mouse is
-            // unreachable; otherwise re-read to get past the transient.
-            controller.active_profile()?;
-            battery = controller.get_battery()?;
-        }
+        let battery = controller.get_battery()?;
         if battery.charging {
             println!("Battery: {}% (charging)", battery.percentage);
         } else {
@@ -342,8 +334,6 @@ pub mod get {
 
     pub fn firmware(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        // A sleeping mouse reads firmware 0.0.0.0; report that state instead.
-        controller.active_profile()?;
         let mouse_version = controller.get_firmware_version()?;
         let dongle_version = controller.get_dongle_firmware_version()?;
         println!("Mouse Firmware:  {}", mouse_version);
@@ -353,7 +343,7 @@ pub mod get {
 
     pub fn sensor(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let settings = controller.get_sensor_settings(profile)?;
 
         println!("Sensor Settings (Profile {}):\n", profile);
@@ -391,7 +381,7 @@ pub mod get {
 
     pub fn debounce(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let debounce = controller.get_debounce_time(profile)?;
         println!("Debounce: {} ms", debounce);
         Ok(())
@@ -399,7 +389,7 @@ pub mod get {
 
     pub fn lod(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let lod = controller.get_lod(profile)?;
         println!("LOD: {} mm", lod);
         Ok(())
@@ -407,7 +397,7 @@ pub mod get {
 
     pub fn motion_sync(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let enabled = controller.get_motion_sync(profile)?;
         println!("Motion Sync: {}", if enabled { "On" } else { "Off" });
         Ok(())
@@ -415,7 +405,7 @@ pub mod get {
 
     pub fn angle_snap(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let enabled = controller.get_angle_snap(profile)?;
         println!("Angle Snap: {}", if enabled { "On" } else { "Off" });
         Ok(())
@@ -423,7 +413,7 @@ pub mod get {
 
     pub fn angle_tune(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let value = controller.get_angle_tune(profile)?;
         println!("Angle Tune: {}°", value);
         Ok(())
@@ -431,7 +421,7 @@ pub mod get {
 
     pub fn performance_mode(device_selector: Option<&str>) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let mode = controller.get_performance_mode(profile)?;
         println!("Performance Mode: {}", mode);
         Ok(())
@@ -444,10 +434,6 @@ pub mod set {
 
     pub fn profile(device_selector: Option<&str>, id: u8) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-
-        // A sleeping mouse would make every profile look unconfigured (and
-        // the write would be lost); report the state instead.
-        controller.active_profile()?;
 
         // Validate just the requested profile rather than enumerating every
         // profile, which costs a HID round trip per setting per profile.
@@ -475,7 +461,7 @@ pub mod set {
 
     pub fn dpi(device_selector: Option<&str>, value: u16) -> Result<()> {
         let controller = connect_to_device(device_selector)?;
-        let profile = controller.active_profile()?;
+        let profile = controller.get_profile()?;
         let dpi_stages = controller.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
         let max_stage = dpi_stages.len() as u16;
 

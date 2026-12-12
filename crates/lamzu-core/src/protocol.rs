@@ -88,6 +88,7 @@ pub(crate) const OP_SET_PROFILE: u8 = 0x05;
 pub(crate) const OP_SET_ACTIVE_DPI: u8 = 0x02;
 
 /// Command byte offsets (into the 64-byte command, without report ID).
+const CMD_DEVICE: usize = 2;
 const CMD_CATEGORY: usize = 4;
 const CMD_OPCODE: usize = 5;
 
@@ -155,12 +156,17 @@ pub(crate) fn build_command(
     params: &[u8],
 ) -> [u8; 64] {
     let mut cmd = [0u8; 64];
-    cmd[2] = device_id;
+    cmd[CMD_DEVICE] = device_id;
     cmd[3] = payload_len;
     cmd[CMD_CATEGORY] = category;
     cmd[CMD_OPCODE] = opcode;
     cmd[6..6 + params.len()].copy_from_slice(params);
     cmd
+}
+
+/// Device ID byte of a command.
+pub(crate) fn command_device(command: &[u8; 64]) -> u8 {
+    command[CMD_DEVICE]
 }
 
 /// Category byte of a command.
@@ -238,6 +244,18 @@ impl Response {
             .bytes
             .get(self.layout.data + index..)
             .unwrap_or_default())
+    }
+
+    /// True when the response is in the standard layout and every data byte
+    /// is zero: what the dongle answers for a sleeping mouse.
+    pub(crate) fn has_zero_data(&self) -> bool {
+        self.layout == STANDARD
+            && self
+                .bytes
+                .get(self.layout.data..)
+                .unwrap_or_default()
+                .iter()
+                .all(|&b| b == 0)
     }
 
     /// Data byte `index` in whichever layout the response arrived in.

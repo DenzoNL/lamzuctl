@@ -307,3 +307,83 @@ fn not_connected() {
     let c = DeviceController::new().unwrap();
     assert!(matches!(c.get_battery(), Err(Error::Disconnected)));
 }
+
+/// A mock whose mouse is asleep: every mouse query reads all-zero data.
+fn sleeping_mouse() -> MockTransport {
+    MockTransport::new()
+        .on(
+            (M, CATEGORY_GENERAL, OP_GET_PROFILE, 0),
+            asleep(M, CATEGORY_GENERAL, OP_GET_PROFILE),
+        )
+        .on(
+            (M, CATEGORY_GENERAL, OP_GET_BATTERY, 0),
+            asleep(M, CATEGORY_GENERAL, OP_GET_BATTERY),
+        )
+        .on(
+            (M, CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION, 0),
+            asleep(M, CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION),
+        )
+        .on(
+            (M, CATEGORY_CONFIG, OP_GET_MOTION_SYNC, 1),
+            asleep(M, CATEGORY_CONFIG, OP_GET_MOTION_SYNC),
+        )
+        .on(
+            (M, CATEGORY_CONFIG, OP_GET_POLLING_RATE, 1),
+            asleep(M, CATEGORY_CONFIG, OP_GET_POLLING_RATE),
+        )
+}
+
+#[test]
+fn every_mouse_getter_reports_asleep() {
+    let c = controller(sleeping_mouse());
+    assert!(matches!(c.get_battery(), Err(Error::MouseAsleep)));
+    assert!(matches!(c.get_firmware_version(), Err(Error::MouseAsleep)));
+    assert!(matches!(c.get_motion_sync(1), Err(Error::MouseAsleep)));
+    assert!(matches!(c.get_polling_rate(1), Err(Error::MouseAsleep)));
+    assert!(matches!(c.get_profile(), Err(Error::MouseAsleep)));
+}
+
+#[test]
+fn writes_refused_while_asleep() {
+    let c = controller(sleeping_mouse());
+    assert!(matches!(c.set_dpi_stage(1, 2), Err(Error::MouseAsleep)));
+    // Only the profile probe was sent, never the write itself.
+    let log = c.transport().unwrap().log.borrow().clone();
+    assert!(log.iter().all(|k| k.2 == OP_GET_PROFILE), "{log:?}");
+}
+
+#[test]
+fn dongle_firmware_is_not_sleep_checked() {
+    // The dongle answers for itself; zeros there are just zeros.
+    let c = controller(MockTransport::new().on(
+        (
+            DEVICE_ID_DONGLE,
+            CATEGORY_GENERAL,
+            OP_GET_FIRMWARE_VERSION,
+            0,
+        ),
+        asleep(DEVICE_ID_DONGLE, CATEGORY_GENERAL, OP_GET_FIRMWARE_VERSION),
+    ));
+    assert_eq!(
+        c.get_dongle_firmware_version().unwrap().to_string(),
+        "0.0.0.0"
+    );
+}
+
+#[test]
+fn zero_transient_on_awake_mouse_is_reread() {
+    // First battery read is all zero (settling after a write), the profile
+    // probe says the mouse is awake, and the re-read has real data.
+    let mock = MockTransport::new()
+        .queue(asleep(M, CATEGORY_GENERAL, OP_GET_BATTERY))
+        .on(
+            (M, CATEGORY_GENERAL, OP_GET_PROFILE, 0),
+            response(M, CATEGORY_GENERAL, OP_GET_PROFILE, &[1]),
+        )
+        .on(
+            (M, CATEGORY_GENERAL, OP_GET_BATTERY, 0),
+            response(M, CATEGORY_GENERAL, OP_GET_BATTERY, &[0, 64]),
+        );
+    let b = controller(mock).get_battery().unwrap();
+    assert_eq!((b.percentage, b.charging), (64, false));
+}

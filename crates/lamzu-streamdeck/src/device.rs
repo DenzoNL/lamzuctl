@@ -169,7 +169,7 @@ impl DeviceManager {
 
             op(&controller)?;
 
-            let profile = controller.active_profile()?;
+            let profile = controller.get_profile()?;
             Ok(Reading {
                 device_name: device
                     .product_string

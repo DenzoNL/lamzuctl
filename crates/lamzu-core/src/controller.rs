@@ -109,6 +109,30 @@ impl<T: Transport> DeviceController<T> {
         })
     }
 
+    /// Send a read command and return its validated response, detecting a
+    /// sleeping mouse.
+    ///
+    /// While the mouse is asleep, powered off or out of range, the dongle
+    /// still answers mouse queries with a valid header but all-zero data. An
+    /// awake mouse never answers that way for the queries we use (profile
+    /// and per-profile queries echo a non-zero profile ID, firmware and
+    /// battery are never all zero), so an all-zero answer is either a sleeping
+    /// mouse or a short transient after a write. Tell the two apart with the
+    /// profile probe ([`Self::get_profile`]): if the mouse is asleep, fail
+    /// with [`Error::MouseAsleep`]; otherwise read once more.
+    ///
+    /// Dongle queries (device ID 0x00) and writes are passed through.
+    fn query(&self, command: &[u8; 64]) -> Result<Response> {
+        let response = self.send_and_receive(command)?;
+        let is_mouse_read =
+            command_device(command) == DEVICE_ID_MOUSE && command_opcode(command) & 0x80 != 0;
+        if !is_mouse_read || !response.has_zero_data() {
+            return Ok(response);
+        }
+        self.get_profile()?;
+        self.send_and_receive(command)
+    }
+
     /// One send/receive round trip.
     fn send_and_receive_once(&self, command: &[u8; 64], delay_ms: u64) -> Result<Vec<u8>> {
         let device = self.transport.as_ref().ok_or(Error::Disconnected)?;
@@ -145,17 +169,8 @@ impl<T: Transport> DeviceController<T> {
     // High-level read commands
     // ========================================================================
 
-    /// Get the current profile ID (1-based, typically 1-5)
-    pub fn get_profile(&self) -> Result<u8> {
-        let cmd = build_command(DEVICE_ID_MOUSE, 0x01, CATEGORY_GENERAL, OP_GET_PROFILE, &[]);
-        let response = self.send_and_receive(&cmd)?;
-
-        // Device returns 1-based profile ID, or 0 when the mouse is not answering
-        // the dongle (see `active_profile`).
-        response.data(DATA_PROFILE)
-    }
-
-    /// Get the active profile, verifying that the mouse itself is answering.
+    /// Get the active profile (1-based), verifying that the mouse itself is
+    /// answering.
     ///
     /// The dongle acknowledges commands even when the mouse is asleep or out
     /// of range, reporting profile 0 — a value an awake mouse never returns
@@ -163,10 +178,11 @@ impl<T: Transport> DeviceController<T> {
     /// the device settles after a write (possibly from another process), so
     /// a zero reading is re-checked a few times before failing with
     /// [`Error::MouseAsleep`].
-    pub fn active_profile(&self) -> Result<u8> {
+    pub fn get_profile(&self) -> Result<u8> {
         const ATTEMPTS: u32 = 3;
+        let cmd = build_command(DEVICE_ID_MOUSE, 0x01, CATEGORY_GENERAL, OP_GET_PROFILE, &[]);
         for attempt in 1..=ATTEMPTS {
-            let profile = self.get_profile()?;
+            let profile = self.send_and_receive(&cmd)?.data(DATA_PROFILE)?;
             if profile != 0 {
                 return Ok(profile);
             }
@@ -177,9 +193,14 @@ impl<T: Transport> DeviceController<T> {
         Err(Error::MouseAsleep)
     }
 
-    /// Check whether the mouse itself is answering (see [`Self::active_profile`]).
+    /// Alias for [`Self::get_profile`].
+    pub fn active_profile(&self) -> Result<u8> {
+        self.get_profile()
+    }
+
+    /// Check whether the mouse itself is answering (see [`Self::get_profile`]).
     pub fn is_mouse_responding(&self) -> Result<bool> {
-        match self.active_profile() {
+        match self.get_profile() {
             Ok(_) => Ok(true),
             Err(Error::MouseAsleep) => Ok(false),
             Err(err) => Err(err),
@@ -189,7 +210,7 @@ impl<T: Transport> DeviceController<T> {
     /// Get battery status (percentage and charging state)
     pub fn get_battery(&self) -> Result<BatteryStatus> {
         let cmd = build_command(DEVICE_ID_MOUSE, 0x02, CATEGORY_GENERAL, OP_GET_BATTERY, &[]);
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(BatteryStatus {
             percentage: response.data(DATA_BATTERY_PERCENT)?,
@@ -206,7 +227,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_POLLING_RATE,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         let raw = response.data(DATA_PROFILE_VALUE)?;
         Ok(polling_rate_to_hz(raw))
@@ -221,7 +242,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ACTIVE_DPI,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         response.data(DATA_PROFILE_VALUE)
     }
@@ -237,7 +258,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_DPI_STAGES,
             &[profile_id, stage_count],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         // Data: profile echo, stage count, then X_hi, X_lo, Y_hi, Y_lo per stage.
         let num_stages = usize::from(response.data(DATA_DPI_STAGE_COUNT)?);
@@ -266,7 +287,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_DPI_COLORS,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         // Data: profile echo, then R, G, B per stage.
         let colors = response
@@ -349,7 +370,7 @@ impl<T: Transport> DeviceController<T> {
         cmd[3] = 0x10; // payload length = 16
         cmd[5] = OP_GET_FIRMWARE_VERSION;
 
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         // NOTE: A Maya X 8K answers this query with payload bytes
         // 00 00 00 12 00 1c (mouse) / 00 00 00 12 00 37 b0 00 01 (dongle),
@@ -377,7 +398,7 @@ impl<T: Transport> DeviceController<T> {
         cmd[5] = OP_GET_DEBOUNCE;
         cmd[6] = profile_id;
 
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         response.data(DATA_PROFILE_VALUE)
     }
@@ -394,7 +415,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_LOD,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         // Decode LOD value - if bit 7 is set, value is in 0.1mm units
         let raw = response.data(DATA_PROFILE_VALUE)?;
@@ -418,7 +439,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_MOTION_SYNC,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -434,7 +455,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ANGLE_SNAP,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -450,7 +471,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_ANGLE_TUNE,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         // Value is stored as unsigned but represents signed
         Ok(response.data(DATA_PROFILE_VALUE)? as i8)
@@ -469,7 +490,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_TRACKING_MODE,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -485,7 +506,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_RIPPLE_CONTROL,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(response.data(DATA_PROFILE_VALUE)? == 1)
     }
@@ -503,7 +524,7 @@ impl<T: Transport> DeviceController<T> {
             OP_GET_HYPER_MODE,
             &[profile_id],
         );
-        let response = self.send_and_receive(&cmd)?;
+        let response = self.query(&cmd)?;
 
         Ok(if response.data(DATA_PROFILE_VALUE)? == 1 {
             PerformanceMode::Competition
@@ -551,6 +572,8 @@ impl<T: Transport> DeviceController<T> {
         cmd[5] = OP_SET_PROFILE;
         cmd[6] = profile_id;
 
+        // The dongle would acknowledge the write even if the mouse is asleep.
+        self.get_profile()?;
         self.send_and_receive(&cmd)?;
 
         // A profile switch takes a moment to apply. Returning immediately lets
@@ -578,6 +601,8 @@ impl<T: Transport> DeviceController<T> {
             &[profile_id, stage],
         );
 
+        // The dongle would acknowledge the write even if the mouse is asleep.
+        self.get_profile()?;
         self.send_and_receive(&cmd)?;
 
         Ok(())
@@ -592,7 +617,7 @@ impl<T: Transport> DeviceController<T> {
     /// This is a convenience method that combines getting the active profile,
     /// active DPI stage, and DPI stages to return the current DPI value.
     pub fn get_current_dpi(&self) -> Result<DpiStage> {
-        let profile = self.active_profile()?;
+        let profile = self.get_profile()?;
         let active_stage = self.get_active_dpi_stage(profile)?;
         let stages = self.get_dpi_stages(profile, DEFAULT_DPI_STAGE_COUNT)?;
 
