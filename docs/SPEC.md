@@ -205,7 +205,8 @@ Newline-delimited JSON-RPC 2.0. Every message carries the full state it refers t
    - The pipe is `\\.\pipe\lamzuctl-<SID>`, and remote clients are rejected (interprocess =2.4.11).
    - It has a protected DACL that grants only the current user.
    - **Known gap:** the server's identity isn't checked, so another process run by the same user could take the pipe name first.
-7. **Environment variables.**
+7. **Shutdown (M6).** `agent.shutdown` (no params, result `null`) answers first, then the agent sends `agent.shutting_down {reason: "request"|"tray"}` to every subscriber, whatever its topics, waits up to 1 s for it to be written, and exits. Tray "Quit" sends the same notice. A client that receives it must not restart the agent by itself: the app shows "The lamzuctl agent is not running" with a "Start agent" button; the plugin keeps retrying the connection and starts the agent only on a key press, as before. `lamzuctl agent stop` uses it and waits until the endpoint is gone. Additive: `PROTO_VERSION` stays 1; an older agent answers `method_not_found`.
+8. **Environment variables.**
    - `LAMZU_IPC_ENDPOINT` overrides the endpoint for tests.
    - `LAMZUCTL_AGENT_ONLY=1` turns off the CLI's direct fallback.
    - `lamzuctl --direct` forces direct access.
@@ -311,13 +312,14 @@ There is no left sidebar in v1. There are four sections and one profile dimensio
 ## 9. Tray (owned by `lamzud`)
 
 - **Tooltip:** "Maya X · 72% · Profile 2 · 800 DPI". When asleep: "Maya X · asleep".
+- **Clicks [decided 2026-12-12]:** right click opens the menu; a left double click opens the app (bringing a running `lamzu-app` to the front instead of starting a second one); a single left click does nothing.
 - **Menu:**
   1. Header line: model and battery
   2. Profile radio group, 1–N, with app-side names
   3. DPI stage radio group for the active profile
-  4. Open lamzuctl…
-  5. Start at login ✓
-  6. Quit
+  4. Start at login ✓ (HKCU `Run` value `lamzuctl` = the quoted path of the running `lamzud.exe`; checked when that value starts this executable)
+  5. Quit: announces `agent.shutting_down` (§5.1) first, so the app doesn't restart the agent
+- Platforms without double-click events (Linux, macOS) keep an "Open lamzuctl…" item.
 - **Icon:** monochrome, using the platform's template-image convention. At ≤15% battery it shows a low-battery variant and sends one notification per discharge cycle.
 
 ## 10. Stream Deck plugin (thin client)
@@ -392,8 +394,8 @@ These apply to both directions:
 
 | OS | Package | Autostart | Notes |
 |---|---|---|---|
-| Windows 10/11 | MSI via `cargo-packager`, then winget | HKCU Run key | Needs DX11 |
-| Linux | Build from source for now (`packaging/linux/README.md`); later .deb, AppImage, Flatpak | Compositor autostart (e.g. Hyprland `exec-once`); later `systemd --user` unit or XDG autostart | `packaging/linux/70-lamzu.rules` (hidraw `TAG+="uaccess"`). Flatpak needs the rule on the host. CI builds, lints and tests the workspace on Ubuntu; never run on hardware. |
+| Windows 10/11 | NSIS setup via `cargo-packager` (`scripts/package.ps1`), portable zip; winget later | HKCU Run key | Needs DX11 |
+| Linux | Build from source (`packaging/linux/README.md`); no release artifacts, distros package it themselves | Compositor autostart (e.g. Hyprland `exec-once`) | `packaging/linux/70-lamzu.rules` (hidraw `TAG+="uaccess"`). CI builds, lints and tests the workspace on Ubuntu; never run on hardware. |
 | macOS | dmg, notarized | LaunchAgent / SMAppService | hidapi opened non-exclusive |
 
 - **[decided] Version pinning:** gpui and gpui-kit are pinned to exact versions and upgraded on purpose. gpui-kit is wrapped in our own thin component layer (`lamzu-app/src/ui/`) so that an upgrade only touches one place.
@@ -448,6 +450,7 @@ These apply to both directions:
      - Install steps: Start Menu shortcut, HKCU Run autostart for `lamzud`, start `lamzud` after install, optional "Add CLI to PATH".
      - Upgrade and uninstall stop the agent through a new `agent.shutdown` IPC method. Uninstall removes the Run key and logs; user data is kept unless the user opts in.
      - A portable `.zip` alongside the installer.
+     - **As built (2026-12-12):** `scripts/package.ps1` writes `dist\lamzuctl-<version>-setup.exe`, `-windows-x64.zip`, `lamzuctl-streamdeck-<version>.streamDeckPlugin` and `SHA256SUMS.txt`. cargo-packager (pinned 0.11.8) renders our own template, `packaging/windows/installer.nsi`, because its default one installs to `%LOCALAPPDATA%\<product>` (our log folder) and stops running apps by process name. Per user, no UAC, into `%LOCALAPPDATA%\Programs\lamzuctl`. Components: start at login (default on; an upgrade keeps it off if it was turned off) and add to the user PATH (default on). Before installing over an existing copy and before uninstalling, `packaging/windows/installer-helper.ps1` runs `lamzuctl agent stop` if a `lamzud.exe` from the install folder runs, then stops whatever still runs from that folder by process ID (the app first); processes are matched by full path, never by name. Uninstall removes files, the shortcut, the Run value, the PATH entry and the uninstall key, and keeps the logs (no opt-in yet). Unsigned.
    - **Signing.** Unsigned for the first beta; the README explains the SmartScreen warning. SignPath (OSS) or Microsoft Trusted Signing can come later.
    - **GitHub release.**
      - A GitHub Actions workflow on `v*` tags builds the Windows installer and zip and the Stream Deck plugin. **Done 2026-12-12:** `.github/workflows/release.yml` checks the tag against the workspace version, runs `scripts/package.ps1` and creates a **draft** release for the owner to publish. No Linux artifacts for now (owner decision): Linux users build from source with `packaging/linux/`.

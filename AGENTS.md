@@ -35,6 +35,9 @@ cargo fmt --all -- --check
 
 - `cargo test -p lamzu-core --all-features` is fast. Building `lamzu-app` pulls in
   gpui (about 750 crates) and takes minutes from clean.
+- `scripts/package.ps1` builds the release artifacts into `dist\` (installer, zip, plugin,
+  checksums). Never run the installer or uninstaller on the owner's machine: it stops their
+  agent and replaces their install in `%LOCALAPPDATA%\Programs\lamzuctl`.
 - Workspace lints: `unsafe_code = "forbid"`. `lamzud` needs Rust 1.92; the rest needs 1.89.
 - Tests never touch hardware. Agent and plugin tests start their own agent on a private pipe.
 

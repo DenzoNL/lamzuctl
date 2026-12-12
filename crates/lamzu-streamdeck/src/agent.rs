@@ -218,7 +218,9 @@ fn serve(client: Arc<Client>, visible: &AtomicBool, sink: &dyn Fn(AgentEvent) ->
         let event = match notification {
             Notification::StateChanged(s) => AgentEvent::State(s),
             Notification::DevicesChanged(d) => AgentEvent::Devices(d),
-            Notification::Other { .. } => continue,
+            // The connection drop that follows is handled like any other:
+            // retry with backoff, and start the agent only on a key press.
+            Notification::ShuttingDown(_) | Notification::Other { .. } => continue,
         };
         if !sink(event) {
             return false;

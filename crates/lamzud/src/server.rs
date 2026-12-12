@@ -18,7 +18,7 @@ use lamzu_ipc::{
 };
 use serde_json::Value;
 
-use crate::hub::Hub;
+use crate::hub::{Hub, Outgoing};
 use crate::worker::WorkerMsg;
 
 /// How long a client request may wait for the device worker.
@@ -65,18 +65,25 @@ impl Server {
 
     fn serve(&self, id: u64, conn: Conn) {
         log::debug!("client {id} connected");
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<Outgoing>();
         let mut writer = conn.clone();
         let _ = std::thread::Builder::new()
             .name(format!("lamzud-client-{id}-tx"))
             .spawn(move || {
-                for line in rx {
-                    if writer
-                        .write_all(line.as_bytes())
-                        .and_then(|()| writer.flush())
-                        .is_err()
-                    {
-                        break;
+                for out in rx {
+                    match out {
+                        Outgoing::Line(line) => {
+                            if writer
+                                .write_all(line.as_bytes())
+                                .and_then(|()| writer.flush())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Outgoing::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
                     }
                 }
             });
@@ -85,6 +92,7 @@ impl Server {
         let mut session = Session {
             id,
             hello: false,
+            shutdown: false,
             tx: tx.clone(),
         };
         while let Ok(Some(line)) = read_line(&mut reader) {
@@ -107,8 +115,18 @@ impl Server {
                 Err(e) => Some(Message::err(Value::Null, e)),
             };
             if let Some(response) = response
-                && tx.send(response.encode()).is_err()
+                && tx.send(Outgoing::Line(response.encode())).is_err()
             {
+                break;
+            }
+            if session.shutdown {
+                // Answer the requester before the process goes away, then
+                // tell the subscribers; the main thread exits after that.
+                let (ack, done) = mpsc::channel();
+                if tx.send(Outgoing::Flush(ack)).is_ok() {
+                    let _ = done.recv_timeout(Duration::from_secs(1));
+                }
+                self.hub.begin_shutdown(lamzu_ipc::shutdown_reason::REQUEST);
                 break;
             }
         }
@@ -194,6 +212,11 @@ impl Server {
                 self.send(WorkerMsg::Refresh(reply))?;
                 to_value(rx.recv_timeout(WORKER_TIMEOUT).map_err(|_| busy())??)
             }
+            method::AGENT_SHUTDOWN => {
+                log::info!("client {} asked the agent to quit", s.id);
+                s.shutdown = true;
+                Ok(Value::Null)
+            }
             other => Err(RpcError::new(
                 ErrorCode::MethodNotFound,
                 format!("unknown method '{other}'"),
@@ -211,7 +234,9 @@ impl Server {
 struct Session {
     id: u64,
     hello: bool,
-    tx: Sender<String>,
+    /// `agent.shutdown` was accepted: quit after answering.
+    shutdown: bool,
+    tx: Sender<Outgoing>,
 }
 
 fn to_value(v: impl serde::Serialize) -> Result<Value, RpcError> {

@@ -3,20 +3,35 @@
 //! client threads read from it.
 
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use lamzu_ipc::{
-    Cause, DeviceInfo, DevicesChanged, Message, Snapshot, StateChanged, method, topic,
+    Cause, DeviceInfo, DevicesChanged, Message, ShuttingDown, Snapshot, StateChanged, method, topic,
 };
+
+/// How long [`Hub::begin_shutdown`] waits for clients' writer threads to
+/// send the `agent.shutting_down` notice.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(1);
+
+/// What a client connection's writer thread is asked to do.
+#[derive(Debug)]
+pub enum Outgoing {
+    /// Write one encoded line.
+    Line(String),
+    /// Signal once everything queued before this has been written.
+    Flush(Sender<()>),
+}
 
 /// One subscribed IPC client.
 struct Subscriber {
     state: bool,
     devices: bool,
     visible: bool,
-    /// Encoded lines for the client's writer thread.
-    tx: Sender<String>,
+    /// The client's writer thread.
+    tx: Sender<Outgoing>,
 }
 
 type Watcher = Box<dyn Fn() + Send>;
@@ -33,6 +48,10 @@ struct Inner {
 #[derive(Default)]
 pub struct Hub {
     inner: Mutex<Inner>,
+    /// `begin_shutdown` has started.
+    stopping: AtomicBool,
+    /// Subscribers have been told; the process should exit.
+    stopped: AtomicBool,
 }
 
 impl Hub {
@@ -70,7 +89,7 @@ impl Hub {
         .encode();
         inner
             .subscribers
-            .retain(|_, s| !s.state || s.tx.send(line.clone()).is_ok());
+            .retain(|_, s| !s.state || s.tx.send(Outgoing::Line(line.clone())).is_ok());
         for w in &inner.watchers {
             w();
         }
@@ -87,7 +106,7 @@ impl Hub {
             Message::notification(method::DEVICES_CHANGED, DevicesChanged { devices }).encode();
         inner
             .subscribers
-            .retain(|_, s| !s.devices || s.tx.send(line.clone()).is_ok());
+            .retain(|_, s| !s.devices || s.tx.send(Outgoing::Line(line.clone())).is_ok());
         for w in &inner.watchers {
             w();
         }
@@ -100,7 +119,7 @@ impl Hub {
         client: u64,
         topics: &[String],
         visible: bool,
-        tx: Sender<String>,
+        tx: Sender<Outgoing>,
     ) -> bool {
         let mut inner = self.lock();
         let before = any_visible(&inner);
@@ -138,6 +157,49 @@ impl Hub {
     /// Whether some subscriber currently shows device state.
     pub fn any_visible(&self) -> bool {
         any_visible(&self.lock())
+    }
+
+    /// Quit on purpose: tell every subscriber (whatever its topics) with
+    /// `agent.shutting_down`, wait up to a second for the notices to be
+    /// written, then mark the agent stopped and wake the watchers so the
+    /// process can exit. Only the first call does anything.
+    pub fn begin_shutdown(&self, reason: &str) {
+        if self.stopping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        log::info!("shutting down ({reason})");
+        let line = Message::notification(
+            method::AGENT_SHUTTING_DOWN,
+            ShuttingDown {
+                reason: reason.to_string(),
+            },
+        )
+        .encode();
+        let acks: Vec<_> = self
+            .lock()
+            .subscribers
+            .values()
+            .filter_map(|s| {
+                let (ack, rx) = mpsc::channel();
+                s.tx.send(Outgoing::Line(line.clone())).ok()?;
+                s.tx.send(Outgoing::Flush(ack)).ok()?;
+                Some(rx)
+            })
+            .collect();
+        let deadline = Instant::now() + SHUTDOWN_FLUSH;
+        for rx in acks {
+            let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+        self.stopped.store(true, Ordering::Release);
+        for w in &self.lock().watchers {
+            w();
+        }
+    }
+
+    /// Whether [`Self::begin_shutdown`] has finished: subscribers were told
+    /// and the process should exit.
+    pub fn shutdown_requested(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 }
 

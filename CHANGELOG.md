@@ -17,8 +17,9 @@ CLI, all sharing one connection to the mouse.
   that talks to the mouse; the app, the Stream Deck plugin and the CLI go
   through it over a per-user named pipe. It reacts to the mouse's own events
   (DPI button, battery, sleep and wake) instead of polling. The tray shows
-  the battery in its tooltip, switches profile and DPI stage, opens the app,
-  and follows the Windows light/dark theme.
+  the battery in its tooltip, switches profile and DPI stage from its
+  right-click menu, opens the app on a double click, has a "Start at login"
+  toggle, and follows the Windows light/dark theme.
 - **Desktop app** (`lamzu-app`): profiles, DPI stages (values, X/Y split,
   LED colours), polling rate, lift-off distance, debounce, motion sync,
   angle snapping, ripple control, angle tune, sensor mode and sleep time.
@@ -27,7 +28,11 @@ CLI, all sharing one connection to the mouse.
   read-only view of the last known values while the mouse sleeps. It starts
   the agent if it isn't running.
 - **Windows installer** (per-user, no admin rights) with the agent, the app
-  and the CLI, plus a portable zip. The agent starts at login.
+  and the CLI, plus a portable zip. It can start the agent at login and add
+  `lamzuctl` to your PATH (both on by default), and an upgrade or uninstall
+  stops only the copies running from the install folder.
+- `lamzuctl agent stop`, and tray Quit, shut the agent down cleanly: an open
+  app shows "Start agent" instead of restarting it.
 - **CLI setters for every setting**, `--profile` to write another profile
   without switching to it, and `get sleep`. Every `set` is read back from the
   mouse before it reports success. Exit code 2 means the mouse is asleep.

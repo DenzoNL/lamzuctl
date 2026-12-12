@@ -3,6 +3,8 @@
 mod commands;
 mod source;
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use lamzu_ipc::{Client, ClientError, client_kind};
@@ -69,6 +71,9 @@ enum Commands {
 enum AgentCommands {
     /// Show whether the agent is running (exit code 1 if not)
     Status,
+    /// Ask the agent to quit and wait until it has (exit code 0 if it was
+    /// not running). Open apps don't restart it.
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -323,6 +328,44 @@ fn agent_status() -> Result<()> {
     }
 }
 
+/// How long `agent stop` waits for the agent to exit.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn agent_stop() -> Result<()> {
+    let endpoint = lamzu_ipc::endpoint::endpoint()?;
+    let client = match Client::connect(client_kind::CLI, VERSION) {
+        Ok(client) => client,
+        Err(ClientError::NotRunning(_)) => {
+            println!("not running");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    match client.shutdown_agent() {
+        Ok(()) => {}
+        Err(ClientError::Rpc(e)) if e.kind() == lamzu_ipc::ErrorCode::MethodNotFound => {
+            anyhow::bail!(
+                "this agent (v{}) is too old to be stopped this way; quit it from the tray",
+                client.hello().agent_version
+            );
+        }
+        // The agent may close the pipe before the answer is read.
+        Err(ClientError::Closed) => {}
+        Err(e) => return Err(e.into()),
+    }
+    drop(client);
+    // The endpoint goes away with the process.
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while lamzu_ipc::endpoint::connect(&endpoint, Duration::from_millis(100)).is_ok() {
+        if Instant::now() >= deadline {
+            anyhow::bail!("the agent did not exit within {}s", STOP_TIMEOUT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("agent stopped");
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let device = cli.device.as_deref();
@@ -337,6 +380,9 @@ fn run() -> Result<()> {
         Commands::Agent {
             command: AgentCommands::Status,
         } => agent_status(),
+        Commands::Agent {
+            command: AgentCommands::Stop,
+        } => agent_stop(),
         Commands::Info => commands::info(&*src()?),
         Commands::Profiles => commands::profiles(&*src()?),
         Commands::Get { setting } => {
@@ -424,6 +470,7 @@ mod tests {
             &["lamzuctl", "get", "sleep"],
             &["lamzuctl", "--direct", "info"],
             &["lamzuctl", "agent", "status"],
+            &["lamzuctl", "agent", "stop"],
             &["lamzuctl", "get", "battery", "--direct"],
         ] {
             Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));

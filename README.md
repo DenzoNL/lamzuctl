@@ -9,7 +9,7 @@ A small, native configurator for Lamzu mice: a desktop app, a tray icon, a Strea
 ## Features
 
 - **Desktop app.** Profiles, DPI stages (values, X/Y split, LED colours), polling rate, lift-off distance, debounce, motion sync, angle snapping, ripple control, angle tune, sensor mode and sleep time. Changes are written as you make them and confirmed by reading them back, so there is no Save button. Ctrl+Z / Ctrl+Shift+Z undo and redo, and Ctrl+R re-reads the mouse. It shows only what the mouse reports, and a sleeping mouse shows its last known values read-only.
-- **Tray icon.** Battery in the tooltip, plus a menu to switch profile or DPI stage and open the app. The menu and icon follow the Windows light/dark theme.
+- **Tray icon.** Battery in the tooltip; double-click to open the app; right-click for a menu to switch profile or DPI stage, turn "Start at login" on or off, or quit. The menu and icon follow the Windows light/dark theme.
 - **Stream Deck plugin.** Profile, DPI and Status keys, with an optional battery bar. Keys update from the mouse's own events and never poll.
 - **CLI.** Read and write every setting from a terminal or script. Exit code 2 means the mouse is asleep.
 
@@ -31,14 +31,25 @@ The screenshots come from the simulated mouse (`lamzud --mock`). The Stream Deck
 
 ## Installation
 
-There are no installer or prebuilt binaries for this version yet. A Windows installer (agent, app and CLI) and a GitHub release with the Stream Deck plugin are planned. For now, build from source.
+Windows 10 or 11 (the app needs DirectX 11). Downloads are on the [releases page](https://github.com/DenzoNL/lamzuctl/releases), with a `SHA256SUMS.txt` to check them against.
 
-### Requirements
+### Installer
 
-- Windows 10 or 11 (the app needs DirectX 11)
-- Rust 1.92 or newer (`lamzud` needs 1.92 for `tray-icon`; the rest of the workspace builds with 1.89)
+`lamzuctl-<version>-setup.exe` installs the agent, the app and the CLI for your user account, without admin rights, into `%LOCALAPPDATA%\Programs\lamzuctl`. It adds a Start Menu shortcut, and two options (both on by default): start the agent at login, and add the folder to your PATH so `lamzuctl` works in a terminal. It starts the agent when it's done. Installing a newer version over it first stops the running agent and app; uninstall from Settings → Apps. Uninstalling keeps the logs in `%LOCALAPPDATA%\lamzuctl`.
 
-### Build
+The installer isn't code-signed yet, so Windows SmartScreen may warn about an unrecognised app: choose "More info", then "Run anyway".
+
+### Portable zip
+
+`lamzuctl-<version>-windows-x64.zip` holds the same three programs. Unzip them into one folder and run `lamzud.exe` (tray icon) or `lamzu-app.exe` (the app, which starts the agent). To start the agent at login, tick "Start at login" in the tray menu.
+
+### Stream Deck plugin download
+
+`lamzuctl-streamdeck-<version>.streamDeckPlugin` is a separate download: double-click it to install it. It needs the agent from the installer or the zip (see [Stream Deck plugin](#stream-deck-plugin) for where it looks).
+
+### Build from source
+
+Requirements: Rust 1.92 or newer (`lamzud` needs 1.92 for `tray-icon`; the rest of the workspace builds with 1.89).
 
 ```powershell
 git clone https://github.com/DenzoNL/lamzuctl
@@ -54,9 +65,9 @@ This builds three binaries in `target\release\`:
 | `lamzu-app.exe` | The desktop app |
 | `lamzuctl.exe` | The CLI |
 
-Keep `lamzud.exe` and `lamzu-app.exe` in the same folder: the app starts the agent from next to itself when the agent isn't running, and the tray's "Open lamzuctl…" starts the app the same way. The app is about 17 MB because it bundles its GPU UI toolkit; the agent is under 1 MB.
+Keep `lamzud.exe` and `lamzu-app.exe` in the same folder: the app starts the agent from next to itself when the agent isn't running, and double-clicking the tray icon starts the app the same way. The app is about 17 MB because it bundles its GPU UI toolkit; the agent is under 1 MB.
 
-The agent doesn't register itself to start at login yet; the installer will. Until then, put a shortcut to `lamzud.exe` in `shell:startup` if you want it always running.
+`.\scripts\package.ps1` builds the installer, the zip and the plugin into `dist\` (it installs `cargo-packager` if needed).
 
 ### Stream Deck plugin
 
@@ -81,7 +92,7 @@ If it can't be found, the press opens the releases page. Keys showing "Update la
 
 ### App and tray
 
-Run `lamzud.exe` (or just `lamzu-app.exe`, which starts it). The tray icon stays when the app is closed. The app's profile bar is the mouse's active profile: selecting profile 3 makes it active on the mouse.
+Run `lamzud.exe` (or just `lamzu-app.exe`, which starts it). The tray icon stays when the app is closed; double-click it to open the app again. "Quit" in the tray menu (or `lamzuctl agent stop`) stops the agent, and an open app then waits for you to start it again instead of restarting it. The app's profile bar is the mouse's active profile: selecting profile 3 makes it active on the mouse.
 
 ### Stream Deck
 
@@ -129,7 +140,7 @@ Profile set to 2
 Battery: 100%
 ```
 
-Other commands: `list`, `profiles` and `agent status`. `get` and `set` also cover `lod`, `debounce`, `motion-sync`, `angle-snap`, `angle-tune`, `ripple`, `performance-mode`, `20k-fps`, `xy-split` and `sleep`, and `set` has `dpi-color`, `dpi-count` and `dpi-value`. `lamzuctl --help` and `lamzuctl set --help` list them all. Every `set` is read back from the mouse before it reports success.
+Other commands: `list`, `profiles`, `agent status` and `agent stop`. `get` and `set` also cover `lod`, `debounce`, `motion-sync`, `angle-snap`, `angle-tune`, `ripple`, `performance-mode`, `20k-fps`, `xy-split` and `sleep`, and `set` has `dpi-color`, `dpi-count` and `dpi-value`. `lamzuctl --help` and `lamzuctl set --help` list them all. Every `set` is read back from the mouse before it reports success.
 
 | Option / variable | Effect |
 |---|---|
@@ -191,7 +202,7 @@ Have another Lamzu mouse? See [Adding a mouse](docs/ADDING_A_MOUSE.md): how to c
 | Linux | Build it yourself: see [packaging/linux](packaging/linux/README.md) (build deps, udev rule, autostart). CI compiles and tests it on every push, but it has never been run against a real mouse. No Stream Deck plugin. |
 | macOS | Designed for, but never compiled; the agent's tray loop isn't written yet |
 
-Known issues on Windows: the title bar follows the OS theme even when the app's theme is pinned, and the agent doesn't yet register itself to start at login.
+Known issue on Windows: the title bar follows the OS theme even when the app's theme is pinned.
 
 ## Development
 

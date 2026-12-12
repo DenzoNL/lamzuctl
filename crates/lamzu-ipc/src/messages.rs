@@ -9,10 +9,15 @@
 //! | `visibility` | [`VisibilityParams`] | `null` |
 //! | `set` | [`SetParams`] | [`SetResult`] (snapshot after read-back) |
 //! | `refresh` | [`DeviceParams`] | [`Snapshot`] |
+//! | `agent.shutdown` | — | `null` (then the agent exits) |
 //!
 //! Notifications (agent → client, only after `subscribe`):
 //! `state.changed` ([`StateChanged`]) and `devices.changed`
-//! ([`DevicesChanged`]).
+//! ([`DevicesChanged`]) for the subscribed topics, and
+//! `agent.shutting_down` ([`ShuttingDown`]) to every subscriber, whatever
+//! its topics, when the agent quits on purpose (tray "Quit" or
+//! `agent.shutdown`). A client that sees it must not restart the agent on
+//! its own.
 //!
 //! Every struct ignores unknown fields and gives new optional fields a
 //! default, so either side can be newer.
@@ -36,10 +41,15 @@ pub mod method {
     pub const SET: &str = "set";
     /// Force a full re-read.
     pub const REFRESH: &str = "refresh";
+    /// Ask the agent to quit (`lamzuctl agent stop`, installers). Answered
+    /// before the agent announces [`AGENT_SHUTTING_DOWN`] and exits.
+    pub const AGENT_SHUTDOWN: &str = "agent.shutdown";
     /// Notification: a device's state changed.
     pub const STATE_CHANGED: &str = "state.changed";
     /// Notification: the device list changed.
     pub const DEVICES_CHANGED: &str = "devices.changed";
+    /// Notification: the agent is quitting on purpose; don't restart it.
+    pub const AGENT_SHUTTING_DOWN: &str = "agent.shutting_down";
 }
 
 /// Subscription topics.
@@ -284,4 +294,20 @@ pub struct StateChanged {
 pub struct DevicesChanged {
     /// All devices now known.
     pub devices: Vec<DeviceInfo>,
+}
+
+/// Why the agent is quitting (see [`ShuttingDown::reason`]).
+pub mod shutdown_reason {
+    /// An `agent.shutdown` request (`lamzuctl agent stop`, an installer).
+    pub const REQUEST: &str = "request";
+    /// "Quit" in the tray menu.
+    pub const TRAY: &str = "tray";
+}
+
+/// `agent.shutting_down` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShuttingDown {
+    /// Why (see [`shutdown_reason`]; informational, any string).
+    #[serde(default)]
+    pub reason: String,
 }
