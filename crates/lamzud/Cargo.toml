@@ -21,7 +21,13 @@ tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"]
 [target.'cfg(windows)'.dependencies]
 # The tray needs a Win32 message loop on its thread; a bare GetMessage pump is
 # the lightest option (no winit/tao).
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # Workspace lints, except `unsafe_code` is `deny` instead of `forbid` so the
 # one Win32 message-pump module can `#[allow(unsafe_code)]`.

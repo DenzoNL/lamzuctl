@@ -315,9 +315,9 @@ These apply to both directions:
 
 ### 14.1 Known issues / follow-ups (from the E3/E4 spikes)
 
-- **Tray menu theme:** the tray context menu is a light classic Win32 menu even in dark mode. Needs dark menu support (investigate muda / uxtheme `SetPreferredAppMode`, or an owner-drawn menu).
+- ~~**Tray menu theme:** the tray context menu is a light classic Win32 menu even in dark mode.~~ **Fixed:** `lamzud/src/win_dark_menu.rs` calls uxtheme `SetPreferredAppMode` (#135) + `FlushMenuThemes` (#136) on Windows 10 1903+ and re-applies them on theme change (muda's `MenuTheme` only covers menu bars).
 - **No radio items:** muda has no radio menu items; use exclusive check items.
-- **Tray icon:** needs a light-taskbar variant.
+- ~~**Tray icon:** needs a light-taskbar variant.~~ **Fixed:** the glyph follows `SystemUsesLightTheme` and is swapped on theme change.
 - **Title bar:** the native title bar follows the OS theme, not the app theme when the theme is pinned.
 - **Icons:** bundled Lucide icons are stroke 2; ship our own 1.5-stroke SVGs.
 - **Debounce control:** gpui-kit has no stepper; debounce uses a NumberInput with an "ms" suffix.

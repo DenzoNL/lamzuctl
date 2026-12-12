@@ -19,6 +19,7 @@
 
 mod icon;
 mod instance;
+mod win_dark_menu;
 
 use std::process::Command;
 
@@ -197,6 +198,7 @@ fn main() {
         }
     };
 
+    win_dark_menu::follow_system_theme();
     let mut tray = match Tray::new() {
         Ok(t) => t,
         Err(e) => {
@@ -213,6 +215,9 @@ fn run_loop(tray: &mut Tray) {
     // tray-icon queues menu events from its window procedure into a channel;
     // drain it after each dispatched message.
     win32::pump(|| {
+        if win_dark_menu::take_theme_change() {
+            let _ = tray.icon.set_icon(icon::mouse_glyph().ok());
+        }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if let Flow::Quit = tray.handle(&event) {
                 return false;
